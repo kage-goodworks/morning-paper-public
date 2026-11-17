@@ -534,3 +534,23 @@ def test_Geminiは用途ごとの順で試し_時間切れなら次へ移る(mon
     assert gem.last_model == "flash"
     calls.clear()
     assert gem.complete("p", "youtube") == "ok" and calls == ["flash"]
+
+
+def test_途中で切れた記事の出力は使わない(monkeypatch):
+    import pytest
+    from src.clients.real import http, llm
+    with pytest.raises(RuntimeError, match="途中で切れました"):
+        llm._cli_result({"result": "<!-- ARTICLE 1 -->途中", "stop_reason": "max_tokens"})
+    assert llm._cli_result({"result": "本文", "stop_reason": "end_turn"}) == "本文"
+
+    def reply(reason):
+        return lambda *a, **k: {"candidates": [{"finishReason": reason,
+                                                "content": {"parts": [{"text": "本文"}]}}]}
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    gem = llm.RealGemini(model="m")
+    monkeypatch.setattr(http, "post_json", reply("MAX_TOKENS"))
+    with pytest.raises(RuntimeError, match="途中で切れました"):
+        gem.complete("p", "write")
+    assert gem.complete("p", "translate") == "本文"
+    monkeypatch.setattr(http, "post_json", reply("STOP"))
+    assert gem.complete("p", "write") == "本文"

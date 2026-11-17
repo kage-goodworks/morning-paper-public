@@ -31,6 +31,11 @@ MAX_TOKENS = {"write": 16000, "weekly": 16000, "translate": 4000,
               "youtube": 2000}
 
 GEMINI_MODEL = "gemini-flash-latest"  # 実際の値は config.yml の models.gemini
+#: 出力が途中で終わったときの理由。retry.call の再試行と降格に乗せる
+TRUNCATED = "出力が途中で切れました"
+#: 途中で切れた出力を使わない用途（記事・週次レビュー）。見出しは番号で突き合わせ、
+#: 返った分だけ使えるので対象外
+WHOLE_OUTPUT = ("write", "weekly")
 GEMINI_ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models/"
                    "{model}:generateContent")
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -148,6 +153,8 @@ class RealClaude:
         if message.stop_reason == "refusal":
             detail = getattr(message.stop_details, "category", None)
             raise RuntimeError(f"Claude が応答を拒否しました（{detail}）")
+        if message.stop_reason == "max_tokens":
+            raise RuntimeError(TRUNCATED)
 
         return "".join(block.text for block in message.content
                        if block.type == "text").strip()
@@ -167,6 +174,8 @@ def _cli_result(payload: dict) -> str:
             f"{_tail(str(payload.get('result') or ''))}）")
     if payload.get("stop_reason") == "refusal":
         raise RuntimeError("Claude が応答を拒否しました（refusal）")
+    if payload.get("stop_reason") == "max_tokens":
+        raise RuntimeError(TRUNCATED)
     return str(payload.get("result") or "").strip()
 
 
@@ -246,6 +255,11 @@ class RealGemini:
             feedback = (payload or {}).get("promptFeedback") or {}
             raise RuntimeError(f"Gemini が応答を返しませんでした（{feedback}）")
 
+        # 記事は途中で切れたものを採用しない。区切りの数が合えば最後の記事が
+        # 途中で終わっていても通ってしまう。捨てて書き直す（2026-11-17）
+        reason = str(candidates[0].get("finishReason") or "STOP")
+        if purpose in WHOLE_OUTPUT and reason != "STOP":
+            raise RuntimeError(f"{TRUNCATED}（{reason}）")
         chunks = (candidates[0].get("content") or {}).get("parts") or []
         return "".join(str(c.get("text") or "") for c in chunks).strip()
 
