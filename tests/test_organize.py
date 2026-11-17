@@ -499,3 +499,38 @@ def test_英語の見出しは日本語と別の組にして写しは訳文に�
     assert copied.title_short == "Rust公開"
     assert done.title == "Go 訳された"
     assert any("英語2件のうち1件を日本語に" in s and "gemini-test" in s for s in run.status)
+
+
+def test_見出しは切ってから実体参照にする():
+    from src import blocks
+    story = make_story(title="A & B " + "x" * 100)
+    label = blocks.option_label(story, 1)
+    assert len(label) <= blocks.OPTION_TEXT_MAX and label.endswith("…")
+    assert "&amp; B" in label and "&am…" not in label
+
+
+def test_フィードの見出しの二重の文字参照を戻す():
+    from src.clients.parsers import feed
+    xml = ("<rss><channel><item><title>We still can&amp;#8217;t &amp;amp; won&#39;t</title>"
+           "<link>https://e.test/a</link><pubDate>Mon, 16 Nov 2026 00:00:00 GMT</pubDate>"
+           "</item></channel></rss>")
+    titles = [a.title for a in feed.parse(xml.encode("utf-8"), "s", "ai")]
+    assert titles == ["We still can\u2019t & won't"]
+
+
+def test_Geminiは用途ごとの順で試し_時間切れなら次へ移る(monkeypatch):
+    from src.clients.real import llm
+    calls = []
+
+    def fake(self, model, prompt, purpose):
+        calls.append(model)
+        if model == "lite":
+            raise TimeoutError("The read operation timed out")
+        return "ok"
+
+    monkeypatch.setattr(llm.RealGemini, "_complete_with", fake)
+    gem = llm.RealGemini(model="flash", fallbacks=["lite"], by_purpose={"translate": ["lite", "flash"]})
+    assert gem.complete("p", "translate") == "ok" and calls == ["lite", "flash"]
+    assert gem.last_model == "flash"
+    calls.clear()
+    assert gem.complete("p", "youtube") == "ok" and calls == ["flash"]

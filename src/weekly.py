@@ -7,8 +7,11 @@ Slackにも投稿しない（FR-11）。
 
 from __future__ import annotations
 
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
+from time import monotonic
 from typing import Any
 
 from . import note, paginate, render
@@ -21,6 +24,12 @@ from .state import State
 #: 反応量がこの割合以上変われば「変化した」とみなす。
 CHANGE_RATIO = 0.2
 CHANGE_MIN = 10
+
+#: 反応の再取得を同時に行う数。1件ずつだと、話題が600件近くになった週に
+#: 30分の上限を超えて打ち切られ、何も届かなかった（2026-11-16）
+FETCH_WORKERS = 8
+#: 反応の再取得にかける時間の上限（秒）。超えた分は確かめずに執筆へ進む
+FETCH_BUDGET_SECONDS = 900
 
 
 @dataclass
@@ -65,7 +74,7 @@ def collect_changes(run: Run, state: State) -> list[Change]:
         return []
     since = today - timedelta(days=7)
 
-    changes: list[Change] = []
+    candidates: list[tuple[str, dict, date, Article]] = []
     seen_stories: set[str] = set()
 
     for story_id, info in list(state.written.items()) + [
@@ -89,33 +98,48 @@ def collect_changes(run: Run, state: State) -> list[Change]:
             continue
         if articles[0].category not in categories:
             continue
+        candidates.append((story_id, info, when, articles[-1]))
 
-        before = articles[-1].reactions
+    budget = float(run.config.get("limits.weekly_fetch_seconds", FETCH_BUDGET_SECONDS))
+    deadline = monotonic() + budget
+    skipped: list[str] = []
+
+    def check(item: tuple[str, dict, date, Article]) -> Change | None:
+        story_id, info, when, article = item
+        if monotonic() > deadline:
+            skipped.append(story_id)
+            return None
+        before = article.reactions
         after = run.guarded(
-            lambda a=articles[-1]: run.clients.reactions.fetch(a),
+            lambda: run.clients.reactions.fetch(article),
             target="反応の再取得（週次）",
             impact="その話題の変化を確認できません",
             default=None, status=None)
         if after is None:
-            continue
+            return None
 
         if run.config.get("reactions.x_enabled", False):
             social = run.guarded(
-                lambda a=articles[-1]: run.clients.social.reactions([a]),
+                lambda: run.clients.social.reactions([article]),
                 target="xAI（週次の反応）",
                 impact="X上の変化が載りません",
                 default={})
-            result = (social or {}).get(articles[-1].url)
+            result = (social or {}).get(article.url)
             if result is not None:
                 from . import reactions as reactions_mod
                 after.x_summary = reactions_mod.summarize(result)
 
-        if has_changed(before, after):
-            changes.append(Change(
-                story_id=story_id, title=info.get("title") or story_id,
-                before=before, after=after,
-                note_link=f"50_Logs/News/{when.isoformat()}"))
+        if not has_changed(before, after):
+            return None
+        return Change(story_id=story_id, title=info.get("title") or story_id,
+                      before=before, after=after,
+                      note_link=f"50_Logs/News/{when.isoformat()}")
 
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        changes = [c for c in pool.map(check, candidates) if c is not None]
+    if skipped:
+        run.note_status(f"週次レビュー: 時間の上限（{budget:.0f}秒）に達したため、"
+                        f"{len(candidates)}件中{len(skipped)}件の反応は確かめていません")
     return changes
 
 
@@ -262,6 +286,16 @@ def main(argv: list[str] | None = None) -> int:
     run = Run(config=cfg, clients=clients, date_str=date_str, out_dir=out_dir)
     state = load_state(cfg.root)
     run.checkpoint = lambda: save_state(state, cfg.root, sections=("outbox",))
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--stopped" in args:
+        # weekly.yml の後始末。打ち切られると本人に何も届かなかった（2026-11-16）
+        week = week_string(date_str)
+        if not state.weekly_posted.get(week):
+            slack_io.post_channel_notice(
+                run, f":warning: {week} の週次レビューは時間内に終わらず、作れませんでした。"
+                     "来週の分は通常どおり作ります。")
+        return 0
 
     result = run_weekly(run, state)
     save_state(state, cfg.root, sections=("outbox",))

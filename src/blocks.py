@@ -88,8 +88,19 @@ def option_label(story: Story, number: int, *, done: bool = False) -> str:
     """
     prefix = (DONE_MARK if done else "") + circled(number) + " "
     room = OPTION_TEXT_MAX - len(prefix)
-    title = _clip(safety.slack_escape(story.title), max(1, room))
-    return prefix + title
+    return prefix + _clip_escaped(story.title, max(1, room))
+
+
+def _clip_escaped(text: str, limit: int) -> str:
+    """切ってから実体参照にする。先に変換すると `&amp;` の途中で切れて崩れる。"""
+    raw = str(text or "")
+    keep = len(raw)
+    while keep > 0:
+        out = safety.slack_escape(raw if keep == len(raw) else raw[:max(0, keep - 1)] + "…")
+        if len(out) <= limit:
+            return out
+        keep -= 1
+    return "…"
 
 
 def link_marks(stories: list[Story], start: int = 1,

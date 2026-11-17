@@ -184,10 +184,13 @@ class RealGemini:
     name = "gemini"
 
     def __init__(self, model: str = GEMINI_MODEL,
-                 fallbacks: list[str] | None = None) -> None:
+                 fallbacks: list[str] | None = None,
+                 by_purpose: dict[str, list[str]] | None = None) -> None:
         self.model = model
         #: 本命が 404（引退）や 503（混雑）のとき順に試す候補
         self.fallbacks = list(fallbacks or [])
+        #: 用途ごとの試す順番。無い用途は本命 → 候補の順
+        self.by_purpose = {k: list(v) for k, v in (by_purpose or {}).items() if v}
         #: 直近に応答したモデル。取得状況に残し、品質の差を追えるようにする
         self.last_model = ""
 
@@ -198,11 +201,15 @@ class RealGemini:
         ことが多い。`retry.call` の3回はそのまま、その内側で候補を渡り歩く。
         """
         tried: list[str] = []
-        for model in [self.model, *self.fallbacks]:
+        for model in self.by_purpose.get(purpose) or [self.model, *self.fallbacks]:
             try:
                 text = self._complete_with(model, prompt, purpose)
                 self.last_model = model
                 return text
+            except TimeoutError as exc:
+                # 混雑したモデルは2分待っても返らない。同じモデルで再試行すると
+                # 見出しだけで13分かかった（2026-11-10）。次の候補へ移る
+                tried.append(f"{model}: {str(exc)[:120]}")
             except http.FetchError as exc:
                 tried.append(f"{model}: {str(exc)[:120]}")
                 if not any(code in str(exc) for code in ("HTTP 404", "HTTP 503",

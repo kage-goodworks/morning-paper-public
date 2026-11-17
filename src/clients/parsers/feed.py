@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -188,7 +189,8 @@ def parse(xml_bytes: bytes, source_id: str, default_category: str,
 
     articles: list[Article] = []
     for item in _find_items(root):
-        title = _first_text(item, "title", "rss1:title", "atom:title")
+        # 二重に符号化したフィードがあり、`&#8217;` が見出しに残って一覧で崩れた
+        title = html_lib.unescape(_first_text(item, "title", "rss1:title", "atom:title")).strip()
         link = _link_of(item)
         if not title or not link:
             continue  # 必須フィールド欠落は落とす（欠落注入で踏む経路）

@@ -29,7 +29,7 @@ env:
 jobs:
   weekly:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: リポジトリの取得
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -77,6 +77,8 @@ jobs:
 
       - name: 週次レビュー
         # 変化が0件の週はレビューを作らず、Slackへも投稿しない（FR-11）。
+        # 後始末と状態の保存の時間を残すため、ジョブより短く切る
+        timeout-minutes: 38
         env:
           # APIキーがあればそちらを優先。片方だけでも動く。
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -86,6 +88,13 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           VAULT_DEPLOY_KEY: ${{ secrets.VAULT_DEPLOY_KEY }}
         run: python -m src.weekly
+
+      - name: 止まったときの連絡
+        # 時間切れや失敗で何も届かないと、止まったことに気づけない（2026-11-16）
+        if: failure() || cancelled()
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: python -m src.weekly --stopped
 
       - name: 状態のcommit
         if: always()
