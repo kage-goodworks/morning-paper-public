@@ -775,13 +775,13 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 台本を書けませんでした")
     if script is None:
         return []
-    keep_script(config.root, run.date_str, script)
     out = Path(tempfile.mkdtemp(prefix="morning-short-out-")) / f"news-{run.date_str}.mp4"
 
     def render() -> Path:
         maker = getattr(run.clients, "video", None)    # 試験用の差し替え（モック）
         if maker is not None:
             return maker.make(script, out, date_str=run.date_str)
+        keep_script(config.root, run.date_str, script)     # 本番だけ（モックは本物の state に触らない）
         voice = make_voice(config)
         if hasattr(voice, "wait_ready"):
             voice.wait_ready()
