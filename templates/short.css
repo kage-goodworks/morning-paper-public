@@ -1,0 +1,141 @@
+/* 朝刊ショート（縦 1080x1920）。色は Vault の SNS「知識カード」と同じ約束：
+ * 地＝紺 #16244A（箱 #22346A）、字＝生成り #F4F1EA、補足＝青灰 #AEB8D4、強調＝黄 #FFC233（1か所）。
+ * ショートの画面は下 約 380px と右 約 140px に操作ボタンが重なるので、文字はそこを避ける。
+ * 時刻は CSS 変数（--s 開始・--d 長さ・--k 場面内の遅れ）。撮影側が currentTime を進める。 */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 1080px; height: 1920px; overflow: hidden;
+  background: #16244A;
+  -webkit-font-smoothing: antialiased;
+}
+
+.frame {
+  position: relative; width: 1080px; height: 1920px; overflow: hidden;
+  color: #F4F1EA;
+  font-family: "Noto Sans JP", "BIZ UDPGothic", "Yu Gothic", sans-serif;
+  word-break: auto-phrase;        /* 日本語を文節で折り返す（lang="ja" が要る） */
+  line-break: strict;
+  background:
+    radial-gradient(1200px 900px at 85% 0%, #22346A 0%, rgba(34, 52, 106, 0) 70%),
+    #16244A;
+}
+
+/* --- 場面の出入り ------------------------------------------------------- */
+
+.scene {
+  position: absolute; inset: 0;
+  padding: 150px 150px 0 80px;
+  opacity: 0;
+  animation: scene var(--d) linear var(--s) 1 none;
+}
+@keyframes scene {
+  0%   { opacity: 0; }
+  3%   { opacity: 1; }
+  97%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.in {
+  animation: rise 0.55s cubic-bezier(.2, .8, .2, 1) calc(var(--s) + var(--k)) 1 both;
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(36px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* --- 冒頭 --------------------------------------------------------------- */
+
+.intro { padding-top: 260px; }
+.kicker {
+  display: inline-block;
+  font-size: 46px; font-weight: 700; letter-spacing: 0.18em;
+  color: #AEB8D4;
+  border-left: 10px solid #AEB8D4; padding-left: 22px;
+}
+.intro .date {
+  margin-top: 26px;
+  font-size: 150px; font-weight: 900; line-height: 1.05; letter-spacing: 0.02em;
+}
+.intro .lead {
+  margin-top: 34px; font-size: 64px; font-weight: 700; line-height: 1.4;
+}
+.toc { list-style: none; margin-top: 90px; }
+.toc li {
+  display: flex; align-items: baseline; gap: 28px;
+  font-size: 52px; font-weight: 700; line-height: 1.35;
+  padding: 26px 0; border-top: 2px solid rgba(174, 184, 212, 0.35);
+}
+.toc li b {
+  flex: 0 0 auto; width: 64px; text-align: center;
+  font-size: 56px; font-weight: 900; color: #16244A; background: #F4F1EA;
+  border-radius: 10px;
+}
+
+/* --- 話題 --------------------------------------------------------------- */
+
+.topbar { display: flex; align-items: center; gap: 30px; }
+.no {
+  font-size: 120px; font-weight: 900; line-height: 1; color: #FFC233;   /* 強調はここだけ */
+}
+.no small { font-size: 52px; color: #AEB8D4; font-weight: 700; margin-left: 6px; }
+.label {
+  font-size: 44px; font-weight: 700; color: #F4F1EA;
+  background: #22346A; border: 3px solid #AEB8D4; border-radius: 999px;
+  padding: 8px 34px;
+}
+.item h1 {
+  margin-top: 56px;
+  font-size: 104px; font-weight: 900; line-height: 1.22; letter-spacing: 0.01em;
+}
+.points { list-style: none; margin-top: 70px; }
+.points li {
+  position: relative;
+  font-size: 56px; font-weight: 700; line-height: 1.4;
+  padding: 26px 0 26px 62px;
+  background: rgba(34, 52, 106, 0.0);
+  border-bottom: 2px solid rgba(174, 184, 212, 0.3);
+}
+.points li::before {
+  content: ""; position: absolute; left: 0; top: 50px;
+  width: 30px; height: 30px; background: #AEB8D4; border-radius: 6px;
+}
+.source { margin-top: 40px; font-size: 38px; color: #AEB8D4; }
+
+/* --- 締め --------------------------------------------------------------- */
+
+.outro { padding-top: 420px; }
+.outro .lead { font-size: 84px; font-weight: 900; line-height: 1.35; }
+.outro .hint {
+  margin-top: 60px; font-size: 52px; font-weight: 700; line-height: 1.5;
+  color: #F4F1EA; background: #22346A; border-radius: 18px; padding: 36px 44px;
+}
+.outro .kicker { margin-top: 80px; }
+
+/* --- 字幕（ナレーションと同じ文） --------------------------------------- */
+
+.captions { position: absolute; left: 60px; right: 140px; top: 1330px; height: 220px; }
+.cap {
+  position: absolute; left: 0; right: 0; top: 0;
+  font-size: 50px; font-weight: 700; line-height: 1.45;
+  color: #F4F1EA; background: rgba(10, 17, 38, 0.82);
+  border-radius: 16px; padding: 22px 30px;
+  opacity: 0;
+  animation: cap var(--d) linear var(--s) 1 none;
+}
+@keyframes cap {
+  0%   { opacity: 0; }
+  4%   { opacity: 1; }
+  96%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* --- 進み具合 ----------------------------------------------------------- */
+
+.progress { position: absolute; left: 0; right: 0; top: 0; height: 12px; background: #22346A; }
+.progress i {
+  display: block; height: 100%; width: 0; background: #AEB8D4;
+  animation: grow var(--d) linear 0s 1 both;
+}
+@keyframes grow { from { width: 0; } to { width: 100%; } }
