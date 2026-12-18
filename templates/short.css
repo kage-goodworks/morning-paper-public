@@ -1,141 +1,161 @@
-/* 朝刊ショート（縦 1080x1920）。色は Vault の SNS「知識カード」と同じ約束：
- * 地＝紺 #16244A（箱 #22346A）、字＝生成り #F4F1EA、補足＝青灰 #AEB8D4、強調＝黄 #FFC233（1か所）。
- * ショートの画面は下 約 380px と右 約 140px に操作ボタンが重なるので、文字はそこを避ける。
+/* ニュース総まとめショート（縦 1080x1920）。
+ *
+ * 参考: かぷぷ | Midnight Cupcakes「AIでショート動画編集！レイアウトで失敗しないコツ、ドパ効果解説」
+ * （2026-11-30）と、同チャンネルで一番見られたショートの画面。そこから持ってきた決まり:
+ * - 見せたいもの（大きな見出し）は1つにしぼり、中央付近 y 200〜1350 に大きく置く
+ * - y 1350 より下（チャンネル名・題名）と、x 880 より右かつ y 1050 より下（いいね等）には
+ *   小さい文字を置かない。サムネにするコマは上下 200px より内側
+ * - 画面のどこかが常に動いている（背景の模様は流れ続ける）
+ * - 文字は大きく弾ませる。数字や大事な語は大きく・色を変える（黄）
+ * - 分野が変わったら背景の色と模様をがらりと変える
+ * - 太い白文字に濃い縁と下の影（ステッカーのような字）
+ *
  * 時刻は CSS 変数（--s 開始・--d 長さ・--k 場面内の遅れ）。撮影側が currentTime を進める。 */
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
-html, body {
-  width: 1080px; height: 1920px; overflow: hidden;
-  background: #16244A;
-  -webkit-font-smoothing: antialiased;
-}
+html, body { width: 1080px; height: 1920px; overflow: hidden; background: #1E2550; }
 
 .frame {
   position: relative; width: 1080px; height: 1920px; overflow: hidden;
-  color: #F4F1EA;
   font-family: "Noto Sans JP", "BIZ UDPGothic", "Yu Gothic", sans-serif;
+  font-weight: 900;
+  color: #FFFFFF;
   word-break: auto-phrase;        /* 日本語を文節で折り返す（lang="ja" が要る） */
   line-break: strict;
-  background:
-    radial-gradient(1200px 900px at 85% 0%, #22346A 0%, rgba(34, 52, 106, 0) 70%),
-    #16244A;
+  -webkit-font-smoothing: antialiased;
 }
+
+/* --- 背景（分野ごと。模様は流れ続ける） -------------------------------- */
+
+.bg {
+  position: absolute; inset: -240px;
+  background-color: var(--bg);
+  opacity: 0;
+  animation:
+    show var(--d) steps(1, end) var(--s) 1 none,
+    drift 6s linear var(--s) infinite;
+}
+.bg.dots   { background-image: radial-gradient(var(--ink) 22%, transparent 24%); background-size: 60px 60px; }
+.bg.stripe { background-image: repeating-linear-gradient(135deg, var(--ink) 0 46px, transparent 46px 92px); }
+.bg.check  { background-image: conic-gradient(var(--ink) 25%, transparent 0 50%, var(--ink) 0 75%, transparent 0);
+             background-size: 120px 120px; }
+@keyframes drift { from { transform: translate(0, 0); } to { transform: translate(120px, 120px); } }
+@keyframes show { 0% { opacity: 1; } 100% { opacity: 1; } }
 
 /* --- 場面の出入り ------------------------------------------------------- */
 
 .scene {
   position: absolute; inset: 0;
-  padding: 150px 150px 0 80px;
   opacity: 0;
-  animation: scene var(--d) linear var(--s) 1 none;
-}
-@keyframes scene {
-  0%   { opacity: 0; }
-  3%   { opacity: 1; }
-  97%  { opacity: 1; }
-  100% { opacity: 0; }
+  animation: show var(--d) steps(1, end) var(--s) 1 none;
 }
 
-.in {
-  animation: rise 0.55s cubic-bezier(.2, .8, .2, 1) calc(var(--s) + var(--k)) 1 both;
+/* ステッカーのような字: 濃い縁 → 下へ落とした影 */
+.pop, .scene h1, .cap {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 16px #1B1838;
+  text-shadow: 0 12px 0 #1B1838;
 }
-@keyframes rise {
-  from { opacity: 0; transform: translateY(36px); }
-  to   { opacity: 1; transform: none; }
+
+.pop {
+  display: inline-block;
+  animation:
+    pop 0.42s cubic-bezier(.2, 1.6, .4, 1) calc(var(--s) + var(--k)) 1 both,
+    bob 2.4s ease-in-out calc(var(--s) + var(--k) + 0.42s) infinite alternate;
 }
+@keyframes pop {
+  0%   { opacity: 0; transform: scale(0.2) rotate(-8deg); }
+  70%  { opacity: 1; transform: scale(1.12) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+@keyframes bob { from { transform: translateY(0) scale(1); } to { transform: translateY(-10px) scale(1.02); } }
+
+em { font-style: normal; color: #FFE135; }
 
 /* --- 冒頭 --------------------------------------------------------------- */
 
-.intro { padding-top: 260px; }
-.kicker {
-  display: inline-block;
-  font-size: 46px; font-weight: 700; letter-spacing: 0.18em;
-  color: #AEB8D4;
-  border-left: 10px solid #AEB8D4; padding-left: 22px;
+.hook { text-align: center; padding-top: 200px; }
+.hook .date { font-size: 190px; line-height: 1; letter-spacing: 0.02em; color: #FFE135; }
+.hook .big  { display: block; margin-top: 30px; font-size: 112px; line-height: 1.15; }
+.hook .count { display: block; margin-top: 36px; font-size: 70px; }
+.hook .count em { font-size: 120px; }
+.genres { margin: 44px auto 0; width: 940px; display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
+.chip {
+  display: inline-block; font-size: 38px; line-height: 1;
+  color: #1B1838; background: #FFFFFF; border: 6px solid #1B1838; border-radius: 999px;
+  padding: 14px 30px; box-shadow: 0 8px 0 #1B1838;
+  -webkit-text-stroke: 0; text-shadow: none;
 }
-.intro .date {
-  margin-top: 26px;
-  font-size: 150px; font-weight: 900; line-height: 1.05; letter-spacing: 0.02em;
+
+/* --- 分野の入り --------------------------------------------------------- */
+
+.genre { text-align: center; padding-top: 190px; }
+.genre .no { font-size: 96px; color: #FFE135; }
+.genre .no small { font-size: 60px; color: #FFFFFF; }
+.genre .gname { display: block; margin-top: 0; font-size: 150px; line-height: 1.1; white-space: nowrap; }
+.genre .gcount { display: block; margin-top: 0; font-size: 76px; }
+.genre .gcount em { font-size: 120px; }
+.more {
+  position: absolute; left: 100px; width: 880px; top: 690px; height: 262px;
+  background: rgba(27, 24, 56, 0.82); border-radius: 36px; padding: 26px 36px;
+  -webkit-text-stroke: 0; text-shadow: none; text-align: left;
 }
-.intro .lead {
-  margin-top: 34px; font-size: 64px; font-weight: 700; line-height: 1.4;
-}
-.toc { list-style: none; margin-top: 90px; }
-.toc li {
-  display: flex; align-items: baseline; gap: 28px;
-  font-size: 52px; font-weight: 700; line-height: 1.35;
-  padding: 26px 0; border-top: 2px solid rgba(174, 184, 212, 0.35);
-}
-.toc li b {
-  flex: 0 0 auto; width: 64px; text-align: center;
-  font-size: 56px; font-weight: 900; color: #16244A; background: #F4F1EA;
-  border-radius: 10px;
-}
+.more b { display: block; font-size: 40px; color: #FFE135; margin-bottom: 8px; }
+.more .window { height: 168px; overflow: hidden; }
+.ticker { list-style: none; animation: roll var(--run) linear calc(var(--s) + var(--k2)) 1 both; }
+.ticker li { font-size: 40px; line-height: 1.6; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ticker li::before { content: "・"; color: #FFE135; }
+@keyframes roll { from { transform: translateY(0); } to { transform: translateY(calc(-100% + 168px)); } }
 
 /* --- 話題 --------------------------------------------------------------- */
 
-.topbar { display: flex; align-items: center; gap: 30px; }
-.no {
-  font-size: 120px; font-weight: 900; line-height: 1; color: #FFC233;   /* 強調はここだけ */
-}
-.no small { font-size: 52px; color: #AEB8D4; font-weight: 700; margin-left: 6px; }
-.label {
-  font-size: 44px; font-weight: 700; color: #F4F1EA;
-  background: #22346A; border: 3px solid #AEB8D4; border-radius: 999px;
-  padding: 8px 34px;
-}
+.topbar { position: absolute; left: 60px; top: 190px; display: flex; align-items: center; gap: 24px;
+          -webkit-text-stroke: 0; text-shadow: none; }
+.topbar .idx { font-size: 64px; color: #FFFFFF; paint-order: stroke fill;
+               -webkit-text-stroke: 12px #1B1838; text-shadow: 0 8px 0 #1B1838; }
 .item h1 {
-  margin-top: 56px;
-  font-size: 104px; font-weight: 900; line-height: 1.22; letter-spacing: 0.01em;
+  position: absolute; left: 40px; right: 40px; top: 290px; height: 650px;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  text-align: center;
+  font-size: 140px; line-height: 1.16; font-weight: 900;
+  -webkit-text-stroke: 0; text-shadow: none;
 }
-.points { list-style: none; margin-top: 70px; }
-.points li {
-  position: relative;
-  font-size: 56px; font-weight: 700; line-height: 1.4;
-  padding: 26px 0 26px 62px;
-  background: rgba(34, 52, 106, 0.0);
-  border-bottom: 2px solid rgba(174, 184, 212, 0.3);
-}
-.points li::before {
-  content: ""; position: absolute; left: 0; top: 50px;
-  width: 30px; height: 30px; background: #AEB8D4; border-radius: 6px;
-}
-.source { margin-top: 40px; font-size: 38px; color: #AEB8D4; }
+.item h1 .pop { margin: 4px 0; max-width: 100%; }
+.item h1 em { font-size: 1.12em; }
 
 /* --- 締め --------------------------------------------------------------- */
 
-.outro { padding-top: 420px; }
-.outro .lead { font-size: 84px; font-weight: 900; line-height: 1.35; }
-.outro .hint {
-  margin-top: 60px; font-size: 52px; font-weight: 700; line-height: 1.5;
-  color: #F4F1EA; background: #22346A; border-radius: 18px; padding: 36px 44px;
+.outro { text-align: center; padding-top: 420px; }
+.outro .big { font-size: 170px; line-height: 1.15; color: #FFE135; }
+.outro .hint { display: block; margin-top: 70px; font-size: 64px; line-height: 1.5; }
+
+/* --- 語り手・字幕・クレジット ------------------------------------------- */
+
+/* ずんだもんの札。左下だが UI の重なる y 1350 より上 */
+.speaker {
+  position: absolute; left: 60px; top: 960px;
+  display: flex; align-items: center; gap: 14px;
+  font-size: 40px; color: #1B1838; background: #FFFFFF;
+  border: 6px solid #1B1838; border-radius: 999px; padding: 8px 28px 8px 10px;
+  box-shadow: 0 8px 0 #1B1838;
 }
-.outro .kicker { margin-top: 80px; }
+.speaker i { width: 46px; height: 46px; border-radius: 50%; background: #7ACB4A; border: 5px solid #1B1838; }
 
-/* --- 字幕（ナレーションと同じ文） --------------------------------------- */
-
-.captions { position: absolute; left: 60px; right: 140px; top: 1330px; height: 220px; }
+/* 字幕は中央寄り、右下の UI（x 880 より右）にかからない幅 */
+.captions { position: absolute; left: 60px; width: 820px; top: 1048px; height: 290px; }
 .cap {
   position: absolute; left: 0; right: 0; top: 0;
-  font-size: 50px; font-weight: 700; line-height: 1.45;
-  color: #F4F1EA; background: rgba(10, 17, 38, 0.82);
-  border-radius: 16px; padding: 22px 30px;
+  font-size: 52px; line-height: 1.36; color: #FFFFFF;
+  -webkit-text-stroke: 12px #1B1838; text-shadow: 0 6px 0 #1B1838;
   opacity: 0;
-  animation: cap var(--d) linear var(--s) 1 none;
-}
-@keyframes cap {
-  0%   { opacity: 0; }
-  4%   { opacity: 1; }
-  96%  { opacity: 1; }
-  100% { opacity: 0; }
+  animation: show var(--d) steps(1, end) var(--s) 1 none;
 }
 
-/* --- 進み具合 ----------------------------------------------------------- */
+.credit { position: absolute; left: 60px; top: 1360px; font-size: 30px; font-weight: 700;
+          color: rgba(255, 255, 255, 0.85); }
 
-.progress { position: absolute; left: 0; right: 0; top: 0; height: 12px; background: #22346A; }
-.progress i {
-  display: block; height: 100%; width: 0; background: #AEB8D4;
-  animation: grow var(--d) linear 0s 1 both;
-}
+.progress { position: absolute; left: 0; right: 0; top: 0; height: 14px; background: rgba(27, 24, 56, 0.6); }
+.progress i { display: block; height: 100%; width: 0; background: #FFE135;
+              animation: grow var(--d) linear 0s 1 both; }
 @keyframes grow { from { width: 0; } to { width: 100%; } }

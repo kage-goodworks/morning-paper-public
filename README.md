@@ -45,13 +45,15 @@ py -3.12 -m venv .venv
 
 Workers: `cd workers && node --test && npx wrangler@4 deploy`
 
-## ショート動画（試作、2026-12-18）
+## ニュース総まとめのショート動画（試作、2026-12-18）
 
-その日の一覧から大事な話題を3本選び、縦型（1080x1920、30〜60秒）の動画にする（`src/short.py`、見た目は `templates/short.css`）。
+その日の一覧の話題を**全部**、分野ごとにテンポよく流す縦動画（1080x1920、目安 1〜3分）にする（`src/short.py`、見た目は `templates/short.css`）。大事な話題は一言ずつ読み上げ、残りは「ほかにも」で画面に流す。声は VOICEVOX のずんだもん（無料）。
 
-- 流れ: Vault の日次ノートと記事ノートを読む → Gemini が話題を選んで台本（JSON）を書く → 文ごとに音声 → HTML を Playwright で1コマずつ撮り ffmpeg で MP4 → 一覧のチャンネルへ投稿
-- PC での試作: `python -m src.short --date 2026-12-18 --script 台本.json --no-post`
-- 既定は `short.enabled: false`。毎日動かすのは声の作り方が決まってから（Actions の Linux には Windows の音声が無い。有料の音声は本人の OK の後）
+- 流れ: Vault の日次ノートと記事ノートを読む → Gemini が分野ごとの台本（JSON）を書く → 文ごとに VOICEVOX で音声 → HTML を Playwright で1コマずつ撮り ffmpeg で MP4 → 一覧のチャンネルへ投稿（同じ日は1回だけ）
+- 見た目: 本人が参考に挙げた「かぷぷ | Midnight Cupcakes」の AI 動画編集のやり方に寄せた（決まりは `templates/short.css` の頭）
+- PC での試作: VOICEVOX を起動して `python -m src.short --date 2026-12-18 --script 台本.json --no-post`
+- 毎日: `.github/workflows/short.yml`（06:15）。VOICEVOX ENGINE を Docker で立てる。`short.enabled: false` の間は数秒で終わる。有料のサービスは使わない
+- クレジット「VOICEVOX:ずんだもん」を動画と投稿に出す
 
 ### 将来 YouTube に出すときの手順（メモ。今はしない）
 

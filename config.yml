@@ -214,13 +214,13 @@ sources:
   - { id: stackoverflow,   type: rss, url: "https://stackoverflow.blog/feed/",                           category: career,   fulltext: false }
   - { id: hatena_it,       type: rss, url: "https://b.hatena.ne.jp/hotentry/it.rss",                     category: career,   fulltext: false }
 
-# 毎日のニュースのショート動画（縦 1080x1920、30〜60秒。src/short.py、2026-12-18 試作）。
+# 毎日のニュースの「総まとめ」ショート動画（縦 1080x1920、目安 1〜3分。src/short.py）。
+# その日の一覧の話題を全部、分野ごとにテンポよく流す。声は VOICEVOX のずんだもん（無料）。
 # 一覧・記事・Vault には触らない。動画が作れなくても朝刊の本体は止めない。
-# 本番で毎日動かすのは、声の作り方が決まってから（Actions の Linux には Windows の
-# 音声が無い。有料の音声は1本あたりの費用を示して本人の OK を取ってから）
+# 本番で毎日動かすのは、本人が見た目を OK してから（基本は無料で作る方針。2026-12-18）
 short:
   enabled: false
-  count: 3                 # 1本の動画で扱う話題の数
-  voice: sapi              # sapi = Windows の音声合成（無料、PC のみ）
-  sapi_voice: Microsoft Haruka Desktop
-  sapi_rate: 1
+  voice: voicevox          # VOICEVOX ENGINE（PC は起動中のアプリ、Actions は Docker）
+  voicevox_url: http://127.0.0.1:50021
+  voicevox_speaker: 3      # ずんだもん（ノーマル）。クレジット「VOICEVOX:ずんだもん」を出す
+  voicevox_speed: 1.2

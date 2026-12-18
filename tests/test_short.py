@@ -1,4 +1,4 @@
-"""短い動画（src/short.py）の純粋関数。撮影と音声は PC での試作で確かめる。"""
+"""ニュース総まとめ動画（src/short.py）の純粋関数。撮影と音声は PC での試作で確かめる。"""
 
 from __future__ import annotations
 
@@ -43,23 +43,37 @@ def test_記事ノートの本文の冒頭を取る():
 
 
 def _script(**over):
-    data = {"intro": {"text": "今日の3本"}, "outro": {"text": "では"},
-            "items": [{"story_id": "s_cbd00d", "headline": "見出し",
-                       "points": ["a", "b", "c", "d"], "narration": "一文目。二文目。"}]}
+    data = {"hook": {"big": "今日のニュース", "speech": "始めるのだ。"},
+            "sections": [
+                {"genre": "AI", "speech": "まずはAIなのだ。",
+                 "items": [{"story_id": "s_cbd00d", "headline": "Gemini/話しながら聞く",
+                            "emphasis": "Gemini", "speech": "一文目なのだ。二文目なのだ。",
+                            "caption": "一文目。二文目。"}],
+                 "more": ["ほかの話題A", "ほかの話題B"]},
+                {"genre": "空", "items": [], "more": []}],
+            "outro": {"big": "以上なのだ", "speech": "おわりなのだ。"}}
     data.update(over)
     return data
 
 
-def test_台本は前後の説明を捨てて検証する():
+def test_台本は前後の説明を捨てて検証し_空の分野を捨てる():
     raw = "はい、台本です。\n```json\n" + json.dumps(_script(), ensure_ascii=False) + "\n```"
     data = short.parse_script(raw, known_ids={"s_cbd00d"})
-    assert data["items"][0]["points"] == ["a", "b", "c"]          # 要点は3つまで
-    assert data["items"][0]["speech"] == "一文目。二文目。"         # 読み上げが無ければ本文
+    assert [s["genre"] for s in data["sections"]] == ["AI"]
+    assert data["hook"]["caption"] == "始めるのだ。"           # 字幕が無ければ読み上げ
+    assert short.count_stories(data) == 3                      # 紹介1件＋ほかにも2件
 
 
-def test_一覧に無い話題を台本に入れない():
+def test_一覧に無い話題は台本に入れない():
     with pytest.raises(ValueError):
-        short.parse_script(json.dumps(_script()), known_ids={"s_other"})
+        short.parse_script(json.dumps(_script(), ensure_ascii=False), known_ids={"s_other"})
+
+
+def test_全部を入れるよう指示し_読み手の像を渡す():
+    cands = short.parse_daily(DAILY)
+    prompt = short.build_script_prompt(cands, date_str="2026-12-18", profile="趣味はゲーム")
+    assert "1件も落とさない" in prompt and "ずんだもん" in prompt
+    assert "趣味はゲーム" in prompt and "s_87c028" in prompt
 
 
 def test_文に分ける():
@@ -67,30 +81,41 @@ def test_文に分ける():
 
 
 class _Voice:
+    def __init__(self):
+        self.said = []
+
     def synth(self, text, out):
+        self.said.append(text)
         return 0.1 * len(text)
 
 
 def test_場面と字幕の時刻は読み上げの長さで決まる(tmp_path):
     script = short.parse_script(json.dumps(_script(), ensure_ascii=False))
-    scenes, cues, clips, total = short.build_timeline(script, _Voice(), tmp_path)
-    assert [s.kind for s in scenes] == ["intro", "item", "outro"]
-    assert [c.text for c in cues] == ["今日の3本", "一文目。", "二文目。", "では"]
-    assert all(a.end <= b.start for a, b in zip(cues, cues[1:]))   # 字幕は重ならない
-    assert total == pytest.approx(scenes[-1].end)
+    voice = _Voice()
+    beats, cues, clips, total = short.build_timeline(script, voice, tmp_path)
+    assert [b.kind for b in beats] == ["hook", "genre", "item", "outro"]
+    assert voice.said[2:4] == ["一文目なのだ。", "二文目なのだ。"]          # 読み上げは speech
+    assert [c.text for c in cues][2:4] == ["一文目。", "二文目。"]         # 字幕は caption
+    assert all(a.end <= b.start for a, b in zip(cues, cues[1:]))          # 字幕は重ならない
+    assert beats[1].end - beats[1].start >= 2.0                           # 「ほかにも」を流す時間
+    assert total == pytest.approx(beats[-1].end)
 
 
-def test_HTMLは文字を逃がし_全場面と字幕を持つ(tmp_path):
-    script = short.parse_script(json.dumps(_script(
-        items=[{"story_id": "s_cbd00d", "headline": "<b>危険</b>", "narration": "文。"}]),
-        ensure_ascii=False))
-    scenes, cues, _, total = short.build_timeline(script, _Voice(), tmp_path)
-    html = short.build_html(script, scenes, cues, date_label="12月18日", total=total)
-    assert "<b>危険</b>" not in html and "&lt;b&gt;危険&lt;/b&gt;" in html
+def test_HTMLは文字を逃がし_大事な語を強調し_クレジットを出す(tmp_path):
+    data = _script()
+    data["sections"][0]["items"][0]["headline"] = "<script>危険/Gemini"
+    script = short.parse_script(json.dumps(data, ensure_ascii=False))
+    beats, cues, _, total = short.build_timeline(script, _Voice(), tmp_path)
+    html = short.build_html(script, beats, cues, date_label="12/18", total=total)
+    assert "<script>危険" not in html and "&lt;script&gt;危険" in html
+    assert "<em>Gemini</em>" in html
     assert html.count('class="cap"') == len(cues)
-    assert 'lang="ja"' in html
+    assert "VOICEVOX:ずんだもん" in html and 'lang="ja"' in html
+    assert "ほかの話題A" in html
 
 
-def test_既定では毎日の動画は作らない():
+def test_既定では毎日の動画は作らず_声は無料のずんだもん():
     from src.config import load as load_config
-    assert load_config().get("short.enabled") is False
+    cfg = load_config()
+    assert cfg.get("short.enabled") is False
+    assert cfg.get("short.voice") == "voicevox" and cfg.get("short.voicevox_speaker") == 3
