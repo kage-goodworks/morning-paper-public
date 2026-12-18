@@ -39,6 +39,11 @@ class Attempt:
     error: str
 
 
+#: 番号（401 など）が付かない鍵の拒否の文言
+AUTH_WORDS = ("revoked", "authentication_error", "invalid api key",
+              "invalid x-api-key", "unauthorized")
+
+
 def classify(exc: BaseException) -> str:
     """原因を分類する。純粋関数（定型文の選択に使う）。"""
     if isinstance(exc, TimeoutError):
@@ -50,6 +55,9 @@ def classify(exc: BaseException) -> str:
             status = code
             break
     if status in (401, 403):
+        return "auth"
+    # Claude Code の非対話モードは鍵の取り消しを番号なしの文で返す（2026-12-14）
+    if status is None and any(word in text for word in AUTH_WORDS):
         return "auth"
     if status == 429:
         return "rate_limit"

@@ -81,9 +81,17 @@ def how_to_fix(result: Result) -> str:
     return HOW_TO_FIX.get(result.name, "")
 
 
-def notice_for(results: list[Result]) -> str:
-    """点検で動かない大事な部品があったときの知らせ。無ければ空。純粋関数。"""
-    bad = [r for r in results if r.status == NG and r.name in CRITICAL]
+def notice_for(results: list[Result], *, writer: str = "claude") -> str:
+    """点検で動かない大事な部品があったときの知らせ。無ければ空。純粋関数。
+
+    `writer` は執筆の主（config の write.model）。Claude が主でなければ、
+    Claude の鍵が無い・使えないのは予定どおりなので知らせない（2026-12-18。
+    Gemini 中心にしたあと、毎週「鍵を作り直して」と出ていた）。
+    """
+    critical = set(CRITICAL)
+    if writer != "claude":
+        critical.discard("Claude（執筆）")
+    bad = [r for r in results if r.status == NG and r.name in critical]
     if not bad:
         return ""
     lines = [":stethoscope: 週1回の点検で、動かない部品が見つかりました。朝の処理や記事化が止まる前に直してください。"]
@@ -215,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         print("NG があっても処理は止めません。該当機能を無効化して継続します。")
 
     if args.notify:
-        text = notice_for(results)
+        text = notice_for(results, writer=str(load_config().get("write.model", "claude")))
         if text:
             try:
                 cfg = load_config()

@@ -129,3 +129,125 @@ def test_出典URLは執筆の成否に関わらず取り出せる():
     t = target()
     assert t.sources == ["https://example.invalid/1", "https://example.invalid/2"]
     assert t.published_dates == ["2026-09-01", "2026-09-02"]
+
+
+# ---- Gemini 中心の執筆（2026-12-18） -------------------------------------------
+
+class _Scripted:
+    """呼ばれるたびに決めた応答を返す LLM。呼ばれたプロンプトを記録する。"""
+
+    def __init__(self, replies, *, available=True):
+        self.replies = list(replies)
+        self.prompts: list[str] = []
+        self._available = available
+
+    def available(self) -> bool:
+        return self._available
+
+    def complete(self, prompt, purpose):
+        self.prompts.append(prompt)
+        reply = self.replies.pop(0) if self.replies else ""
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def _run(tmp_path, llms):
+    from src.clients.factory import build_mock
+    from src.config import load as load_config
+    from src.pipeline import Run
+    from src.retry import NO_SLEEP
+
+    clients = build_mock(scenario="normal", day=1, out_dir=tmp_path)
+    clients.llms = llms
+    return Run(config=load_config(), clients=clients, date_str="2026-09-01",
+               out_dir=tmp_path, data_dir=tmp_path, sleep=NO_SLEEP)
+
+
+def _targets(n):
+    return [target(story=make_story(id=f"s_{i}", title=f"話題{i}")) for i in range(1, n + 1)]
+
+
+def test_設定どおり執筆の主はGemini():
+    from src.config import load as load_config
+    cfg = load_config()
+    assert cfg.get("write.model") == "gemini"
+    assert cfg.get("write.fallback_model") == "claude"
+
+
+def test_Geminiが1本しか返さなくても足りない番号だけ1本ずつ頼み直す(tmp_path):
+    gemini = _Scripted([
+        "<!-- ARTICLE 1 -->\n本文1",          # 5本頼んで1本だけ（12/14 の症状）
+        "<!-- ARTICLE 1 -->\n本文2",
+        "<!-- ARTICLE 1 -->\n本文3",
+        "<!-- ARTICLE 1 -->\n本文4",
+        "<!-- ARTICLE 1 -->\n本文5",
+    ])
+    claude = _Scripted([], available=True)
+    run = _run(tmp_path, {"gemini": gemini, "claude": claude})
+
+    outcome = write.write_articles(run, _targets(5))
+
+    assert outcome.ok and not outcome.degraded and outcome.model == "gemini"
+    assert [r.body_md for r in outcome.results] == [f"本文{i}" for i in range(1, 6)]
+    assert [r.story_id for r in outcome.results] == [f"s_{i}" for i in range(1, 6)]
+    # 頼み直しは1本ずつで、その話題だけを渡している
+    assert "COUNT: 1" in gemini.prompts[1] and "TITLE: 話題2" in gemini.prompts[1]
+    assert "TITLE: 話題1" not in gemini.prompts[1]
+    assert claude.prompts == []
+
+
+def test_取れた本文はリトライをまたいで使い回す(tmp_path):
+    gemini = _Scripted([
+        "<!-- ARTICLE 1 -->\n本文1\n<!-- ARTICLE 3 -->\n本文3",
+        "",                                    # 2番の1本目は空（失敗）
+        "<!-- ARTICLE 1 -->\n本文2",           # リトライで2番だけ頼み直す
+    ])
+    run = _run(tmp_path, {"gemini": gemini, "claude": _Scripted([], available=False)})
+
+    outcome = write.write_articles(run, _targets(3))
+
+    assert outcome.ok
+    assert [r.body_md for r in outcome.results] == ["本文1", "本文2", "本文3"]
+    assert len(gemini.prompts) == 3
+
+
+def test_Claudeの鍵が無ければ呼ばず失敗にも数えない(tmp_path):
+    gemini = _Scripted([RuntimeError("HTTP 503")] * 20)
+    claude = _Scripted([], available=False)
+    run = _run(tmp_path, {"gemini": gemini, "claude": claude})
+
+    outcome = write.write_articles(run, _targets(2))
+
+    assert not outcome.ok
+    assert claude.prompts == []
+    assert not any(f.target.startswith("claude") for f in run.failures)
+
+
+def test_鍵を拒否されたモデルはその回の残りで呼ばない(tmp_path):
+    from src.models import Failure
+    claude = _Scripted(["<!-- ARTICLE 1 -->\n本文"])
+    run = _run(tmp_path, {"claude": claude})
+    run.failures.append(Failure(target="claude（記事の執筆）",
+                                reason="OAuth token has been revoked", impact="", kind="auth"))
+
+    assert write.usable(run, "claude") is False
+
+
+def test_取り消された鍵の文言はauthに分類する():
+    from src.retry import classify
+    assert classify(RuntimeError("OAuth token has been revoked")) == "auth"
+
+
+def test_番号ごとの取り出しは範囲外と重複を捨てる():
+    from src.clients.parsers.llm_out import split_numbered
+    text = ("前置き<!-- ARTICLE 2 -->\nB\n<!-- ARTICLE 2 -->\nB2\n"
+            "<!-- ARTICLE 9 -->\nX\n<!-- ARTICLE 1 -->\n\n")
+    assert split_numbered(text, 3) == {2: "B"}
+
+
+def test_Geminiが主なら週1点検でClaudeの鍵を知らせない():
+    from src.check import NG, Result, notice_for
+    bad = Result("Claude（執筆）", NG, "OAuth token has been revoked")
+    assert notice_for([bad], writer="gemini") == ""
+    assert "Claude（執筆）" in notice_for([bad], writer="claude")

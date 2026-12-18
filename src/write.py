@@ -243,6 +243,26 @@ def _classify(run: Run, model_name: str) -> str:
     return KIND_OTHER
 
 
+def usable(run: Run, model_name: str) -> bool:
+    """このモデルで書きにいってよいか。
+
+    - 鍵が無い（クライアントの `available()` が False）なら最初から使わない。
+      失敗として数えず、通知もしない（Claude の鍵を置かない運用。2026-12-18）
+    - この実行で一度でも鍵の拒否（auth）を受けたら、以降のまとまりでは使わない。
+      取り消された鍵で毎回3回ずつ失敗し、まとまりごとに通知が出るのを防ぐ
+    """
+    client = run.clients.llms.get(model_name)
+    check = getattr(client, "available", None)
+    if callable(check) and not check():
+        run.note_status(f"執筆: {model_name}の鍵が無いため使いません")
+        return False
+    for failure in run.failures:
+        if failure.target.startswith(f"{model_name}（") and failure.kind == "auth":
+            run.note_status(f"執筆: {model_name}の鍵が使えないため、この回は使いません")
+            return False
+    return True
+
+
 def reader_profile(config) -> str:
     """本人の像。`write.reader_profile` か、`write.reader_profile_file` のファイル。
 
@@ -275,20 +295,43 @@ def write_articles(run: Run, targets: list[WriteTarget], *,
     prompt = build_prompt(targets, char_range=char_range, hint_count=hint_count,
                           profile=profile, topics=topics)
 
+    def prompt_for(subset: list[WriteTarget]) -> str:
+        if len(subset) == len(targets):
+            return prompt
+        return build_prompt(subset, char_range=char_range, hint_count=hint_count,
+                            profile=profile, topics=topics)
+
     for model_name, degraded in ((primary, False), (fallback, True)):
         client = run.clients.llms.get(model_name)
-        if client is None:
+        if client is None or not usable(run, model_name):
             continue
 
-        def attempt(client=client) -> llm_out.ArticleSplit:
+        # 返ってきた本文は番号（1始まり）ごとに貯め、リトライをまたいで使い回す。
+        # 足りない番号だけを頼み直す（Gemini が5本頼んで1本だけ返す。2026-12-14）
+        got: dict[int, str] = {}
+
+        def attempt(client=client, got=got) -> llm_out.ArticleSplit:
             # 形式の不正（記事が4本しか返らない等）も失敗として投げ、通信の
             # 失敗と同じくリトライに乗せる。1回の形式崩れで降格まで落ちると、
             # 降格先が混雑している朝はまとまりごと作れない（2026-09-30 に発生）
-            raw = client.complete(prompt, "write")
-            split = llm_out.split_articles(raw, expected=len(targets))
-            if not split.ok:
-                raise FormatError(f"出力形式が不正（{split.reason}）")
-            return split
+            missing = [i for i in range(1, len(targets) + 1) if i not in got]
+            if len(missing) > 1:
+                # まだ2本以上足りなければ、足りない分をまとめて頼む
+                raw = client.complete(prompt_for([targets[i - 1] for i in missing]), "write")
+                for n, body in llm_out.split_numbered(raw, len(missing)).items():
+                    got[missing[n - 1]] = body
+                missing = [i for i in missing if i not in got]
+            # 残りは1本ずつ。1本なら区切りの番号を取り違えようがない
+            for i in missing:
+                raw = client.complete(prompt_for([targets[i - 1]]), "write")
+                body = llm_out.split_numbered(raw, 1).get(1)
+                if body:
+                    got[i] = body
+            lost = [i for i in range(1, len(targets) + 1) if i not in got]
+            if lost:
+                raise FormatError(
+                    f"出力形式が不正（{len(targets)}本中{len(lost)}本が取れない: 番号{lost}）")
+            return llm_out.ArticleSplit(True, [got[i] for i in range(1, len(targets) + 1)])
 
         split = run.guarded(
             attempt,

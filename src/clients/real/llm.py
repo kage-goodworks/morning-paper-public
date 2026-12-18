@@ -67,6 +67,11 @@ class RealClaude:
 
     # ---- 経路の選択 ------------------------------------------------------
 
+    def available(self) -> bool:
+        """鍵が置かれているか。無ければ執筆は最初から Gemini で書く（src/write.py）。"""
+        return bool(os.environ.get("ANTHROPIC_API_KEY")
+                    or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+
     def _via_cli(self) -> bool:
         return (not os.environ.get("ANTHROPIC_API_KEY")
                 and bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")))

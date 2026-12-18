@@ -19,6 +19,26 @@ class ArticleSplit:
     reason: str = ""
 
 
+def split_numbered(text: str, expected: int) -> dict[int, str]:
+    """`<!-- ARTICLE n -->` 区切りから、そろっている番号の本文だけを取り出す。
+
+    `split_articles` と違い、足りない・余る番号があっても捨てない。Gemini は
+    5本頼んでも1本しか返さないことがある（2026-12-14）。返ってきた分は使い、
+    足りない番号だけを頼み直すための部品。範囲外の番号・空の本文・同じ番号の
+    2回目は使わない。
+    """
+    if not text or not text.strip():
+        return {}
+    parts = MARKER.split(text)
+    found: dict[int, str] = {}
+    for i in range(1, len(parts) - 1, 2):
+        number = int(parts[i])
+        body = parts[i + 1].strip()
+        if 1 <= number <= expected and body and number not in found:
+            found[number] = body
+    return found
+
+
 def split_articles(text: str, expected: int) -> ArticleSplit:
     """`<!-- ARTICLE n -->` 区切りで本文を分割する。"""
     if not text or not text.strip():

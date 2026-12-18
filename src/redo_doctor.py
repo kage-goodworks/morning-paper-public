@@ -56,10 +56,25 @@ def _has(errors: list[str], *words: str) -> bool:
     return any(w.lower() in text for w in words)
 
 
-def _swap_models(config) -> dict[str, Any]:
+def _away_from(config, bad: str) -> dict[str, Any]:
+    """壊れているモデル（bad）を後ろへ回す順番を返す（もう後ろならそのまま）。
+
+    執筆の主を Gemini にしたあと（2026-12-18）、Claude の枠切れ・鍵切れで
+    単純に入れ替えると、壊れた Claude が主に戻ってしまう。
+    """
     primary = str(config.get("write.model", "claude"))
     fallback = str(config.get("write.fallback_model", "gemini"))
-    return {"write.model": fallback, "write.fallback_model": primary}
+    if primary == bad:
+        primary, fallback = fallback, primary
+    return {"write.model": primary, "write.fallback_model": fallback}
+
+
+def _failed_model(errors: list[str], config) -> str:
+    """失敗の記録に出てくる執筆モデル。分からなければ今の主。"""
+    for name in ("claude", "gemini"):
+        if _has(errors, f"{name}（記事の執筆）"):
+            return name
+    return str(config.get("write.model", "claude"))
 
 
 def diagnose(item: dict, config) -> Diagnosis:
@@ -104,13 +119,13 @@ def diagnose(item: dict, config) -> Diagnosis:
     if reason == "credit" or _has(errors, "credit", "quota", "利用枠"):
         return Diagnosis(
             cause="Claude の利用枠が尽きている",
-            fixes=_swap_models(config),
+            fixes=_away_from(config, "claude"),
             fix_text="Gemini で書きます",
             needs_user="利用枠が補充されれば、以降は自動で Claude に戻ります")
     if _has(errors, "auth|claude", "oauth"):
         return Diagnosis(
             cause="Claude の鍵（CLAUDE_CODE_OAUTH_TOKEN）が切れている可能性",
-            fixes=_swap_models(config),
+            fixes=_away_from(config, "claude"),
             fix_text="Gemini で書きます",
             needs_user=("`claude setup-token` で新しい鍵を作り、GitHub の Secrets の "
                         "CLAUDE_CODE_OAUTH_TOKEN を差し替えてください"))
@@ -138,7 +153,8 @@ def diagnose(item: dict, config) -> Diagnosis:
         cause = "AI が応答しない（原因の手がかりは記録に残っていない）"
     return Diagnosis(
         cause=cause,
-        fixes={"limits.articles_per_request": 2, **_swap_models(config)},
+        fixes={"limits.articles_per_request": 2,
+               **_away_from(config, _failed_model(errors, config))},
         fix_text="1回に書かせる本数を2本に減らし、使う AI の順番を入れ替えます")
 
 

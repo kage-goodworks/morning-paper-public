@@ -5,8 +5,10 @@ schedule:
   weekly_review: "MON 05:30"
 
 write:
-  model: claude
-  fallback_model: gemini
+  # 執筆は Gemini が主（2026-12-18）。Claude Code の定額枠を記事に使わないため。
+  # Claude は鍵があるときだけの予備（鍵が無い・取り消されたら呼ばない。src/write.py の usable）
+  model: gemini
+  fallback_model: claude
   # 「自分との関係」を書くときの読み手像。執筆プロンプトの PROFILE に入る。
   # ここを直すと要約の切り口が変わる（本人の要望、2026-10-01: ありきたりな
   # 一般論ではなく、自分の開発・将来・既存システムへの影響・市場への波及まで）。

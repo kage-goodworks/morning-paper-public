@@ -273,12 +273,13 @@ def test_クレジット切れは通知の文面が変わる(workspace):
     assert any("利用枠が尽きています" in t for t in texts)   # チャンネルへ1通
 
 
-def test_claudeが落ちたらgeminiへ降格して書く(workspace):
+def test_geminiが落ちたらclaudeへ降格して書く(workspace):
+    """執筆の主は Gemini（2026-12-18）。落ちたら鍵がある限り Claude が書く。"""
     state = State()
     result = _morning(workspace, state)
     listed = [s.id for s in state.all_stories() if s.status == "listed"][:2]
 
-    run = workspace(fail="claude")
+    run = workspace(fail="gemini")
     out = articles_mod.run_articles(
         run, state, story_ids=listed, message_ts=result["message_ts"],
         thread_ts=result["message_ts"])
