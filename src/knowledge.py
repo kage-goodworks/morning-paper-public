@@ -42,6 +42,11 @@ DEFAULT_RECENT_DAYS = 30
 TOPICS_IN_PROMPT = 300
 
 _FORBIDDEN = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f]')
+#: 主題名ではなく、指示の言い回しがそのまま返ってきたもの（「既存の主題なし」という
+#: ノートができ、一覧に載るのでその後も選ばれ続けた。2026-12-19）
+_NOT_TOPIC = re.compile(
+    r"^(?:(?:既存|該当)(?:の|する)?)?(?:主題|主題名|topics?)?(?:は|が)?(?:なし|無し|ない|無い)$"
+    r"|^(?:既存の主題|主題|主題名|自由記述|不明|none|n/a|topics?)$", re.I)
 _MARK = re.compile(r"<!-- story:([A-Za-z0-9_-]+) -->")
 _RECENT_LINE = re.compile(
     r"^- (\d{4}-\d{2}-\d{2}) \[\[([^\]|]+)\|([^\]]+)\]\] — (.*)$")
@@ -65,6 +70,8 @@ def clean_topic(name: str) -> str:
     text = unicodedata.normalize("NFKC", (name or "").strip())
     text = _FORBIDDEN.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip(" .-")
+    if _NOT_TOPIC.match(text):
+        return UNSORTED
     return text[:60].strip() or UNSORTED
 
 
@@ -316,7 +323,7 @@ def render_index(index: Index, *, labels: dict[str, str], order: list[str],
 def topic_names(index: Index, limit: int = TOPICS_IN_PROMPT) -> list[str]:
     """執筆プロンプトに渡す既存の主題名。新しく使われたものから。純粋関数。"""
     ordered = sorted(index.topics.values(), key=lambda t: (t.updated, t.count), reverse=True)
-    return [t.name for t in ordered if t.name != UNSORTED][:limit]
+    return [t.name for t in ordered if clean_topic(t.name) != UNSORTED][:limit]
 
 
 # --------------------------------------------------------------------------

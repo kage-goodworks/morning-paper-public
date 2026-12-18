@@ -178,13 +178,15 @@ def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str =
         "【長さ】全体の speech 合計は 700〜1100 字。",
         "【読み上げ】speech は読み上げ用。英字の製品名・社名はカタカナ読みにし、語の間に「・」を"
         "入れない（例: Gemini Live→ジェミニライブ、GitHub→ギットハブ、AWS→エーダブリューエス）。"
-        "caption は画面に出す字幕で、表記は元のまま（英字のままでよい）。speech と caption は"
-        "同じ文の数にする。",
+        "caption は画面に出す字幕で、**speech と同じ文をそのまま**、英字の名前だけ元の表記に"
+        "戻したもの（例: speech「ギットハブが新機能を出したのだ。」→ caption「GitHubが新機能を"
+        "出したのだ。」）。見出しや体言止めにしない。文の数も同じにする。",
         "【見出し】headline は画面の主役。12字以内、2つの塊に分けて「/」で区切る"
         "（例: 「Gemini/話しながら聞く」）。emphasis は headline の中で一番大事な語"
         "（数字や固有名詞）を1つ、headline と同じ表記で。",
         "【知識】items ごとに、あとで読み返す知識メモも書く。topic は主題名（例: 「Gemini」"
-        "「PHPの脆弱性」）。TOPICS にある主題に当たるならその名前をそのまま使う。facts は本文から"
+        "「PHPの脆弱性」）。TOPICS にある主題に当たるならその名前をそのまま使い、"
+        "当たるものが無ければ製品名・技術名・会社名で新しく付ける（「なし」とは書かない）。facts は本文から"
         "分かる事実を1〜3個（数字・日付・名前を残す）。use は PROFILE の読み手の環境・仕事・趣味に"
         "取り入れられる点を1文（無ければ空文字）。",
         "",
@@ -223,6 +225,30 @@ def _say(part: dict) -> dict:
     return part
 
 
+#: 紹介する話題の上限。多いと1本が長くなり、1件あたりの印象も薄れる
+MAX_ITEMS = 16
+
+
+def full_caption(speech: str, caption: str) -> str:
+    """字幕が読み上げと同じ文になっていなければ、読み上げの文を字幕にする。純粋関数。
+
+    Gemini が字幕に「Node.js 26：緊急アップデート」のような見出しを入れ、声と字幕が
+    食い違った（2026-12-19 の初回）。文の数が違うか、読み上げの半分に満たなければ
+    見出しとみなす。英字がカタカナになるが、声と合わないよりよい。
+    """
+    said, shown = split_sentences(speech), split_sentences(caption)
+    if len(said) != len(shown) or len(caption) < 0.5 * len(speech):
+        return speech
+    return caption
+
+
+def limit_items(sections: list[dict], limit: int = MAX_ITEMS) -> None:
+    """紹介が多すぎるとき、件数の多い分野の後ろから「ほかにも」へ移す（話題は落とさない）。"""
+    while sum(len(s["items"]) for s in sections) > limit:
+        sec = max(sections, key=lambda s: len(s["items"]))
+        sec["more"].insert(0, sec["items"].pop()["headline"].replace("/", " "))
+
+
 def parse_script(raw: str, *, known_ids: set[str] | None = None) -> dict:
     """Gemini の返した台本を検証して整える。崩れていたら ValueError。純粋関数。
 
@@ -246,6 +272,7 @@ def parse_script(raw: str, *, known_ids: set[str] | None = None) -> dict:
             if known_ids is not None and item.get("story_id") not in known_ids:
                 continue
             item = _say(item)
+            item["caption"] = full_caption(item["speech"], item["caption"])
             item["facts"] = [str(f).strip() for f in item.get("facts") or [] if str(f).strip()][:3]
             items.append(item)
         more = [str(x).strip() for x in sec.get("more") or [] if str(x).strip()]
@@ -254,6 +281,7 @@ def parse_script(raw: str, *, known_ids: set[str] | None = None) -> dict:
         sec = _say(sec)
         sec.update(genre=str(sec.get("genre") or "ニュース"), items=items, more=more)
         sections.append(sec)
+    limit_items(sections)
     if not any(s["items"] for s in sections):
         raise ValueError("台本に話題が無い")
     overview = data.get("overview") or {}
@@ -697,6 +725,22 @@ def enabled(config) -> bool:
     return bool(config.get("short.enabled", False))
 
 
+def keep_script(root: Path, date_str: str, script: dict) -> None:
+    """その日の台本を state/short.json に残す（非公開側。毎日上書き）。
+
+    出来上がりを後から確かめ、同じ台本で作り直せるようにする。台本は文字列で持つ
+    （リストのままだと state の併合が前日の分と混ぜる。scripts/merge_state.py）。
+    """
+    try:
+        path = Path(root) / "state" / "short.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"date": date_str,
+                                    "script": json.dumps(script, ensure_ascii=False)},
+                                   ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass        # 記録が残らなくても動画は出す
+
+
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
               labels: dict[str, str]) -> list[dict]:
     """朝の処理の最後に、動画を作って一覧のチャンネルへ出す。知識ノートも積む。
@@ -731,6 +775,7 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 台本を書けませんでした")
     if script is None:
         return []
+    keep_script(config.root, run.date_str, script)
     out = Path(tempfile.mkdtemp(prefix="morning-short-out-")) / f"news-{run.date_str}.mp4"
 
     def render() -> Path:
@@ -778,7 +823,9 @@ def main(argv: list[str] | None = None) -> int:
     date_str = args.date or datetime.now().strftime("%Y-%m-%d")
     out = Path(args.out or cfg.root / "out" / "short" / f"news-{date_str}.mp4")
     if args.script:
-        script = parse_script(Path(args.script).read_text(encoding="utf-8"))
+        raw = Path(args.script).read_text(encoding="utf-8")
+        kept = json.loads(raw) if raw.lstrip().startswith("{") else {}
+        script = parse_script(kept["script"] if isinstance(kept.get("script"), str) else raw)
     else:
         clients = build(mock=False, slack_channel=cfg.get("slack.channel"), models=cfg.get("models"))
         cands = load_candidates(clients.notes, date_str)

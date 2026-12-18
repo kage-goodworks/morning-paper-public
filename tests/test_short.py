@@ -175,3 +175,40 @@ def test_朝の一覧から題材を作る():
     cands = short.candidates_from({"ai": [story]}, {"a1": art}, labels={"ai": "AI・機械学習"})
     assert cands[0].category == "AI・機械学習" and cands[0].code == "ai"
     assert cands[0].urls == ["https://example.com/a"] and "本文の一文目" in cands[0].excerpt
+
+
+def test_字幕が見出しになっていたら読み上げの文を出す():
+    speech = "ノードジェイエス26に重大な穴が見つかったのだ。すぐ更新するのだ。"
+    assert short.full_caption(speech, "Node.js 26：緊急アップデート") == speech
+    good = "Node.js 26に重大な穴が見つかったのだ。すぐ更新するのだ。"
+    assert short.full_caption(speech, good) == good
+
+
+def test_紹介が多すぎたら後ろからほかにもへ移し_話題は落とさない():
+    items = [{"story_id": f"s_{i}", "headline": f"話題/{i}", "speech": "読むのだ。"}
+             for i in range(20)]
+    data = _script(sections=[{"genre": "AI", "speech": "AIなのだ。", "items": items[:12]},
+                             {"genre": "開発", "speech": "開発なのだ。", "items": items[12:]}])
+    script = short.parse_script(json.dumps(data, ensure_ascii=False))
+    assert sum(len(s["items"]) for s in script["sections"]) == short.MAX_ITEMS
+    assert short.count_stories(script) == 20
+    assert script["sections"][0]["more"][0] == "話題 8"
+
+
+def test_その日の台本を残し_同じ台本で作り直せる(tmp_path):
+    script = short.parse_script(json.dumps(_script(), ensure_ascii=False))
+    short.keep_script(tmp_path, "2026-12-19", script)
+    kept = json.loads((tmp_path / "state/short.json").read_text(encoding="utf-8"))
+    assert kept["date"] == "2026-12-19" and json.loads(kept["script"]) == script
+
+
+def test_指示の言い回しは主題名にしない():
+    from src import knowledge
+    for name in ("既存の主題なし", "該当なし", "なし", "自由記述", "TOPICS"):
+        assert knowledge.clean_topic(name) == knowledge.UNSORTED
+    for name in ("Gemini", "セキュリティ対策", "主題歌の生成AI"):
+        assert knowledge.clean_topic(name) == name
+    index = knowledge.Index()
+    for name in ("既存の主題なし", "AWS"):
+        index.topics[name] = knowledge.Topic(name, "p", "ai", "2026-12-19", 1)
+    assert knowledge.topic_names(index) == ["AWS"]
