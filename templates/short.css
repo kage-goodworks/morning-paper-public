@@ -75,12 +75,11 @@ em { font-style: normal; color: #FFE135; }
 
 /* --- 冒頭 --------------------------------------------------------------- */
 
-.hook { text-align: center; padding-top: 200px; }
+.hook { text-align: center; padding-top: 260px; }
 .hook .date { font-size: 190px; line-height: 1; letter-spacing: 0.02em; color: #FFE135; }
-.hook .big  { display: block; margin-top: 30px; font-size: 112px; line-height: 1.15; }
-.hook .count { display: block; margin-top: 36px; font-size: 70px; }
+.hook .big  { display: block; margin-top: 30px; font-size: 124px; line-height: 1.15; }
+.hook .count { display: block; margin-top: 44px; font-size: 80px; }
 .hook .count em { font-size: 120px; }
-.genres { margin: 44px auto 0; width: 940px; display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
 .chip {
   display: inline-block; font-size: 38px; line-height: 1;
   color: #1B1838; background: #FFFFFF; border: 6px solid #1B1838; border-radius: 999px;
@@ -90,23 +89,39 @@ em { font-style: normal; color: #FFE135; }
 
 /* --- 分野の入り --------------------------------------------------------- */
 
-.genre { text-align: center; padding-top: 190px; }
+.genre { text-align: center; padding-top: 260px; }
 .genre .no { font-size: 96px; color: #FFE135; }
 .genre .no small { font-size: 60px; color: #FFFFFF; }
-.genre .gname { display: block; margin-top: 0; font-size: 150px; line-height: 1.1; white-space: nowrap; }
-.genre .gcount { display: block; margin-top: 0; font-size: 76px; }
-.genre .gcount em { font-size: 120px; }
-.more {
-  position: absolute; left: 100px; width: 880px; top: 690px; height: 262px;
-  background: rgba(27, 24, 56, 0.82); border-radius: 36px; padding: 26px 36px;
-  -webkit-text-stroke: 0; text-shadow: none; text-align: left;
+.genre .gname { display: block; margin-top: 10px; font-size: 170px; line-height: 1.1; white-space: nowrap; }
+.genre .gcount { display: block; margin-top: 20px; font-size: 90px; }
+.genre .gcount em { font-size: 150px; }
+/* 「ほかにも」の見出しを、分野の間ずっと上の帯に1つずつ出す（声の無い時間を作らない） */
+.ticker { position: absolute; left: 40px; right: 40px; top: 44px; height: 92px; }
+.tick {
+  position: absolute; inset: 0; display: flex; align-items: center; gap: 18px;
+  padding: 0 28px; border-radius: 24px; background: rgba(27, 24, 56, 0.86);
+  font-size: 40px; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  opacity: 0;
+  animation: show var(--d) steps(1, end) var(--s) 1 none,
+             slidein 0.25s ease-out var(--s) 1 both;
 }
-.more b { display: block; font-size: 40px; color: #FFE135; margin-bottom: 8px; }
-.more .window { height: 168px; overflow: hidden; }
-.ticker { list-style: none; animation: roll var(--run) linear calc(var(--s) + var(--k2)) 1 both; }
-.ticker li { font-size: 40px; line-height: 1.6; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ticker li::before { content: "・"; color: #FFE135; }
-@keyframes roll { from { transform: translateY(0); } to { transform: translateY(calc(-100% + 168px)); } }
+.tick b { flex: none; font-size: 32px; color: #1B1838; background: #FFE135; border-radius: 12px; padding: 6px 14px; }
+@keyframes slidein { from { transform: translateY(-16px); } to { transform: translateY(0); } }
+
+/* --- 今日のポイント（最初に全体像） ----------------------------------- */
+
+.overview { padding: 220px 60px 0; }
+.overview .otitle { display: block; text-align: center; font-size: 120px; line-height: 1.1; color: #FFE135; }
+.cards { list-style: none; margin-top: 50px; display: flex; flex-direction: column; gap: 34px; }
+.cards li {
+  display: flex; align-items: center; gap: 28px;
+  font-size: 66px; line-height: 1.2; color: #1B1838; background: #FFFFFF;
+  border: 8px solid #1B1838; border-radius: 32px; padding: 22px 30px; box-shadow: 0 12px 0 #1B1838;
+  -webkit-text-stroke: 0; text-shadow: none;
+}
+.cards li i { flex: none; width: 92px; height: 92px; border-radius: 50%; background: #FFE135;
+              border: 7px solid #1B1838; font-style: normal; font-size: 58px;
+              display: flex; align-items: center; justify-content: center; }
 
 /* --- 話題 --------------------------------------------------------------- */
 
@@ -121,7 +136,7 @@ em { font-style: normal; color: #FFE135; }
   font-size: 140px; line-height: 1.16; font-weight: 900;
   -webkit-text-stroke: 0; text-shadow: none;
 }
-.item h1 .pop { margin: 4px 0; max-width: 100%; }
+.item h1 .pop { margin: 4px 0; white-space: nowrap; }
 .item h1 em { font-size: 1.12em; }
 
 /* --- 締め --------------------------------------------------------------- */
