@@ -39,7 +39,10 @@ def build_mock(*, scenario: str = "normal", day: int = 1,
         notes=mock_vault.MockNoteStore(ctx),
     )
     clients.ctx = ctx  # type: ignore[attr-defined]
-    return wrap(clients, FailureSpec(fail))
+    wrapped = wrap(clients, FailureSpec(fail))
+    from .mock.video import MockVideoMaker
+    wrapped.video = MockVideoMaker(ctx)  # type: ignore[attr-defined]
+    return wrapped
 
 
 def build_real(*, fail: str | None = None,

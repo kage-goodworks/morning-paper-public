@@ -214,13 +214,17 @@ sources:
   - { id: stackoverflow,   type: rss, url: "https://stackoverflow.blog/feed/",                           category: career,   fulltext: false }
   - { id: hatena_it,       type: rss, url: "https://b.hatena.ne.jp/hotentry/it.rss",                     category: career,   fulltext: false }
 
-# 毎日のニュースの「総まとめ」ショート動画（縦 1080x1920、目安 1〜3分。src/short.py）。
-# その日の一覧の話題を全部、分野ごとにテンポよく流す。声は VOICEVOX のずんだもん（無料）。
-# 一覧・記事・Vault には触らない。動画が作れなくても朝刊の本体は止めない。
-# 本番で毎日動かすのは、本人が見た目を OK してから（基本は無料で作る方針。2026-12-18）
+# 毎日の成果物＝ニュースの「総まとめ」ショート動画（縦 1080x1920、目安 1〜3分。src/short.py）。
+# 本人の方針（2026-12-18）: 記事化はせず、毎朝この動画だけを一覧のチャンネルに出す。
+# 集めた中身は今までどおり Vault に保存し、動画で紹介した話題は知識ノートに積む。
+# 声は VOICEVOX のずんだもん（無料。Actions では Docker）。有料のサービスは使わない。
+# 動画が作れない日は、従来の一覧（記事化のボタン付き）を代わりに出す。
+# false にすると従来どおり一覧だけを出す
 short:
-  enabled: false
-  voice: voicevox          # VOICEVOX ENGINE（PC は起動中のアプリ、Actions は Docker）
+  enabled: true
+  model: gemini            # 台本を書く AI
+  voice: voicevox
   voicevox_url: http://127.0.0.1:50021
   voicevox_speaker: 3      # ずんだもん（ノーマル）。クレジット「VOICEVOX:ずんだもん」を出す
-  voicevox_speed: 1.2
+  voicevox_rate: 8.0       # 1秒あたりのモーラ数。文ごとに速さをこれにそろえる
+  voicevox_pause: 0.4      # 読点などの間の長さの倍率（1 で VOICEVOX の既定）

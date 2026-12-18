@@ -81,7 +81,7 @@ def post_list(run: Run, state: State, messages: list[list[dict[str, Any]]],
         if existing:
             run.note_status("Slack: 同じ一覧がすでに投稿されていたため送り直していません")
             posted.append({"ok": True, **existing})
-            _remember_list_message(state, list_date, existing)
+            remember_list_message(state, list_date, existing)
             continue
         result = run.guarded(
             idempotent(run, this_text,
@@ -102,11 +102,11 @@ def post_list(run: Run, state: State, messages: list[list[dict[str, Any]]],
                 state.pending.append(item)
             break
         posted.append(result)
-        _remember_list_message(state, list_date, result)
+        remember_list_message(state, list_date, result)
     return posted
 
 
-def _remember_list_message(state: State, list_date: str | None,
+def remember_list_message(state: State, list_date: str | None,
                            result: dict) -> None:
     """朝の一覧の ts を、即時投稿と保留再送の両方で記録する。"""
     ts = result.get("ts")
@@ -142,7 +142,7 @@ def flush_pending(run: Run, state: State) -> int:
             break
         else:
             sent += 1
-            _remember_list_message(state, item.get("list_date"), result)
+            remember_list_message(state, item.get("list_date"), result)
     state.pending = remaining
     if sent:
         run.note_status(f"Slack: 保留していた{sent}件を送信しました")

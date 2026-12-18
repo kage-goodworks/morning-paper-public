@@ -37,7 +37,31 @@ class _MockLLM:
             return self._write(prompt)
         if purpose == "weekly":
             return self._weekly(prompt)
+        if purpose == "short":
+            return self._short(prompt)
         return ""
+
+    def _short(self, prompt: str) -> str:
+        """動画の台本。分野ごとに先頭2件を紹介し、残りは「ほかにも」へ入れる。"""
+        import json
+        stories = re.findall(r"^(s_[0-9a-f]+) \[([^\]]+)\] (.+)$", prompt, re.M)
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for sid, cat, title in stories:
+            groups.setdefault(cat, []).append((sid, title))
+        sections = [{"genre": cat[:6], "speech": f"{cat[:6]}は{len(items)}件なのだ。",
+                     "items": [{"story_id": sid, "headline": f"{title[:6]}/{title[6:12] or '話題'}",
+                                "emphasis": title[:2], "speech": f"{title[:30]}なのだ。",
+                                "topic": title[:8], "facts": [title[:40]], "use": ""}
+                               for sid, title in items[:2]],
+                     "more": [title[:14] for _, title in items[2:]]}
+                    for cat, items in groups.items()]
+        heads = [title[:14] for _, _, title in stories[:3]]
+        return json.dumps({
+            "hook": {"big": "ニュース総まとめ", "speech": "今日のニュースなのだ。"},
+            "overview": {"points": heads, "speech": "今日のポイントなのだ。"
+                         + "".join(f"{h}なのだ。" for h in heads)},
+            "sections": sections,
+            "outro": {"big": "以上なのだ", "speech": "また明日なのだ。"}}, ensure_ascii=False)
 
     def _translate(self, prompt: str) -> str:
         """見出しの翻訳と短縮。Spec のモック定義どおり先頭へ `[翻訳]` を付ける。

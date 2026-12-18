@@ -13,7 +13,7 @@ from time import monotonic
 from time import sleep as real_sleep
 from typing import Any
 
-from . import blocks, collect, discover, extract, knowledge, note, organize, reactions
+from . import blocks, collect, discover, extract, knowledge, note, organize, reactions, short
 from . import slack as slack_io
 from . import vault
 from .pipeline import Run
@@ -203,16 +203,18 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     else:
         state.daily_unsaved = {**daily_left, run.date_str: daily}
 
-    # 13. Slackへ投稿
+    # 13. Slackへ投稿。毎日の成果物は動画（本人の方針、2026-12-18）。記事化の
+    #     ボタン付きの一覧は出さない。動画が作れない日だけ、従来の一覧を出す（縮退）
     slack_io.flush_pending(run, state)
-    messages = blocks.build_list(
-        date_str=run.date_str, shown=shown, labels=labels, status=run.status,
-        quotes=quotes, x_topics=x_topics,
-        options_max=int(config.get("slack.checkbox_options_max", 10)),
-        blocks_per_message=int(config.get("slack.blocks_per_message", 45)))
-    posted = slack_io.post_list(run, state, messages,
-                                text=slack_io.list_text(run.date_str, 0, 1),
-                                list_date=run.date_str)
+    posted = []
+    if short.enabled(config):
+        posted = short.run_daily(run, state, shown=shown, articles_by_id=articles_by_id,
+                                 labels=labels)
+        for result in posted:
+            slack_io.remember_list_message(state, run.date_str, result)
+    if not posted:
+        posted = _post_list(run, state, shown=shown, labels=labels, quotes=quotes,
+                            x_topics=x_topics)
     # 投稿は取り消せない。ここで死んでも「投稿済み」が残るように書いておく
     run.save_point("一覧の投稿")
     # 以降の失敗通知は一覧のスレッドへ（一覧のチャンネルを一覧だけに保つ）
@@ -302,7 +304,7 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
         "listed": len(listed_ids),
         "unpublished": len(unpublished),
         "notes": written_notes,
-        "messages": len(messages),
+        "messages": len(posted),
         "message_ts": posted[-1]["ts"] if posted else None,
         "status": list(run.status),
         "shown": shown,
@@ -310,6 +312,19 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
         "x_topics": x_topics,
     }
 
+
+
+def _post_list(run: Run, state: State, *, shown, labels, quotes, x_topics) -> list[dict]:
+    """従来の一覧（記事化のボタン付き）を出す。動画が作れない日の代わり。"""
+    config = run.config
+    messages = blocks.build_list(
+        date_str=run.date_str, shown=shown, labels=labels, status=run.status,
+        quotes=quotes, x_topics=x_topics,
+        options_max=int(config.get("slack.checkbox_options_max", 10)),
+        blocks_per_message=int(config.get("slack.blocks_per_message", 45)))
+    return slack_io.post_list(run, state, messages,
+                              text=slack_io.list_text(run.date_str, 0, 1),
+                              list_date=run.date_str)
 
 def _all_source_ids(config) -> list[str]:
     ids = [str(s.get("id")) for s in (config.get("sources", []) or []) if s.get("id")]

@@ -41,8 +41,10 @@ def workspace(tmp_path):
     """実行のたびに使い捨てのout/を用意する。"""
     def make(day: int = 1, date_str: str = "2026-09-01",
              fail: str | None = None, scenario: str = "normal",
-             phase: str = "morning") -> Run:
+             phase: str = "morning", video: bool = False) -> Run:
         cfg = load_config()
+        # 既定は従来の一覧（動画が作れない日の縮退先）を確かめる。動画は video=True で
+        cfg.data["short"]["enabled"] = video
         clients = build_mock(scenario=scenario, day=day, out_dir=tmp_path,
                             phase=phase, fail=fail)
         return Run(config=cfg, clients=clients, date_str=date_str,
@@ -71,6 +73,38 @@ def test_朝の処理が最後まで通り一覧とノートが出る(workspace)
 
     slack = sorted((workspace.root / "slack").glob("*-post.json"))
     assert slack, "一覧が投稿されていない"
+
+
+def test_毎朝は一覧の代わりに動画を1つ出し_紹介した話題を知識に積む(workspace):
+    run = workspace(video=True)
+    state = State()
+    result = main_mod.run_morning(run, state)
+
+    assert result["listed"] > 0 and result["messages"] == 1
+    root = workspace.root
+    assert not list((root / "slack").glob("*-post.json")), "記事化のボタン付きの一覧は出さない"
+    files = [json.loads(p.read_text(encoding="utf-8"))
+             for p in sorted((root / "slack").glob("*-files.json"))]
+    assert len(files) == 1 and files[0]["files"][0].endswith(".mp4")
+    assert "ニュース総まとめ" in files[0]["text"] and "VOICEVOX:ずんだもん" in files[0]["text"]
+    assert state.listed_messages.get("2026-09-01")                    # 二重起動の見張りに使う
+    assert (root / "vault/50_Logs/News/2026-09-01.md").exists()         # 集めた中身は今までどおり
+    assert list((root / "vault/40_Knowledge/Tech").rglob("*.md"))      # 紹介した話題は知識へ
+
+    # 同じ日の2回目（保険の起動）は何も出さない
+    again = main_mod.run_morning(workspace(video=True), state)
+    assert again.get("skipped")
+    assert len(list((root / "slack").glob("*-files.json"))) == 1
+
+
+def test_動画が作れない日は従来の一覧を出す(workspace):
+    run = workspace(video=True)
+    run.clients.video = None
+    run.clients.llms["gemini"].complete = lambda prompt, purpose: "台本ではない"
+    state = State()
+    main_mod.run_morning(run, state)
+    assert list((workspace.root / "slack").glob("*-post.json")), "一覧が出ていない"
+    assert state.listed_messages.get("2026-09-01")
 
 
 def test_APIキーが無くても朝の処理は完走する(workspace):
