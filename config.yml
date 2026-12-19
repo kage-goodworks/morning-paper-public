@@ -226,7 +226,7 @@ short:
   voice: voicevox
   voicevox_url: http://127.0.0.1:50021
   voicevox_speaker: 3      # ずんだもん（ノーマル）。クレジット「VOICEVOX:ずんだもん」を出す
-  voicevox_rate: 8.0       # 1秒あたりのモーラ数。文ごとに速さをこれにそろえる
+  voicevox_rate: 9.6       # 1秒あたりのモーラ数。文ごとに速さをこれにそろえる
   workers: 2              # 同時に作る動画の数
   budget_minutes: 22      # この時間を過ぎたら次の動画を作らない（朝の処理は40分で打ち切られる）
-  voicevox_pause: 0.4      # 読点などの間の長さの倍率（1 で VOICEVOX の既定）
+  voicevox_pause: 0.25     # 読点などの間の長さの倍率（1 で VOICEVOX の既定）

@@ -164,8 +164,8 @@ def test_HTMLは文字を逃がし_大事な語を強調し_クレジットを�
     ai = short.parse_script(_data(sections), cands)["shorts"][1]
     beats, cues, _, total = short.build_timeline(ai, _Voice(), tmp_path)
     html = short.build_html(ai, beats, cues, date_label="12/18", total=total, number=2, count=2)
-    assert "<script>危険" not in html and "&lt;script&gt;危険" in html
-    assert "<em>Gemini</em>" in html and "39件" in html and "補足の行" in html
+    assert "<script>" not in html and "&lt;</i>" in html
+    assert html.count("</em>") >= len("Gemini") and "39件" in html and "補足の行" in html
     assert html.count('class="cap"') == len(cues) and "要点1" in html
     assert "VOICEVOX:ずんだもん" in html and 'lang="ja"' in html
     assert "話題B" in html and "2/2本目" in html
@@ -199,7 +199,7 @@ def test_文ごとの速さをそろえる():
     slow = {"accent_phrases": [{"moras": [{"consonant_length": 0.05, "vowel_length": 0.15}] * 10}]}
     fast = {"accent_phrases": [{"moras": [{"consonant_length": 0.03, "vowel_length": 0.09}] * 10}]}
     # 1モーラ 0.2 秒の文は速く、0.12 秒の文はそのままに近く読ませる
-    assert short.even_speed(slow, rate=8.0) == pytest.approx(1.45)
+    assert short.even_speed(slow, rate=8.0) == pytest.approx(1.6)
     assert short.even_speed(fast, rate=8.0) == pytest.approx(1.0)
     assert short.even_speed({}, rate=8.0) == 1.0
 
@@ -285,3 +285,4 @@ def test_1コマの撮影に失敗したら_そのコマだけ撮り直す():
 
 def test_字幕は小さいかなの前で改行しない():
     assert short.caption_html("はっきり<b>") == "は\u2060っきり&lt;b&gt;"
+    assert short.caption_html("なのだ。") == "なの\u2060だ。"

@@ -48,6 +48,8 @@ from pathlib import Path
 from typing import Any
 
 from . import note as note_mod
+from . import sfx
+from . import visuals as visuals_mod
 
 WIDTH = 1080
 HEIGHT = 1920
@@ -193,6 +195,7 @@ def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str =
         "出したのだ。」）。見出しや体言止めにしない。文の数も同じにする。",
         "【keys】speech の1文につき1つ、その文の要点になる語（10字以内。数字や固有名詞。元の表記）。"
         "文の数と同じ個数にする。headline と同じ語をくり返さない。",
+        *visuals_mod.prompt_lines(),
         "【見出し】headline は12字以内、2つの塊に分けて「/」で区切る（例: 「Gemini/話しながら聞く」）。"
         "emphasis は headline の中で一番大事な語を1つ、headline と同じ表記で。",
         "【number】その話題で一番効く数字を単位つきで（例: 「39件」「9倍」。7字以内）。本文か題名に"
@@ -207,16 +210,16 @@ def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str =
         "次の JSON だけを返してください（前後に説明を書かない）。",
         '{"top": {"story_id": "s_xxxxxx", "topic": "主題名", "facts": ["事実"], "use": "活かし方",',
         '   "hook": {"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "speech": "読み上げ",'
-        ' "caption": "字幕", "keys": ["要点"]},',
+        ' "caption": "字幕", "keys": ["要点"], "visuals": [{"act": "動き", "a": {"icon": "物", "label": "札"}, "b": null}]},',
         '   "overview": {"points": ["ポイント1（14字以内）", "ポイント2", "ポイント3"],',
         '     "speech": "今日のポイントは3つなのだ。1つめ…。2つめ…。3つめ…。", "caption": "字幕"},',
         '   "beats": [{"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "note": "補足",'
-        ' "speech": "読み上げ", "caption": "字幕", "keys": ["要点"]}]},',
+        ' "speech": "読み上げ", "caption": "字幕", "keys": ["要点"], "visuals": [{"act": "動き", "a": {"icon": "物", "label": "札"}, "b": null}]}]},',
         ' "sections": [{"genre": "分野名（8字以内）",',
         '   "hook": {"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "speech": "読み上げ",'
-        ' "caption": "字幕", "keys": ["要点"]},',
+        ' "caption": "字幕", "keys": ["要点"], "visuals": [{"act": "動き", "a": {"icon": "物", "label": "札"}, "b": null}]},',
         '   "items": [{"story_id": "s_xxxxxx", "headline": "塊1/塊2", "emphasis": "大事な語",'
-        ' "number": "", "note": "補足", "speech": "読み上げ", "caption": "字幕", "keys": ["要点"],',
+        ' "number": "", "note": "補足", "speech": "読み上げ", "caption": "字幕", "keys": ["要点"], "visuals": [{"act": "動き", "a": {"icon": "物", "label": "札"}, "b": null}],',
         '             "topic": "主題名", "facts": ["事実"], "use": "活かし方"}],',
         '   "more": ["s_xxxxxx", "..."]}]}',
         "",
@@ -262,6 +265,8 @@ def _say(part: Any) -> dict:
     part["keys"] = keys if len(keys) == len(split_sentences(part["speech"])) else []
     for name in ("headline", "emphasis", "number", "note"):
         part[name] = str(part.get(name) or "").strip()
+    part["visuals"] = visuals_mod.clean(part.get("visuals"), split_sentences(part["caption"]),
+                                        hint=part["headline"])
     return part
 
 
@@ -347,7 +352,7 @@ def parse_script(raw: str, cands: list[Candidate]) -> dict:
         hook = scene("hook", sec.get("hook"), [by_id[e["story_id"]] for e in entries])
         if not hook["headline"] or not hook["speech"]:
             first = items[0]
-            hook = {**first, "kind": "hook", "keys": [],
+            hook = {**first, "kind": "hook", "keys": [], "visuals": first["visuals"][:1],
                     "speech": split_sentences(first["speech"])[0],
                     "caption": split_sentences(first["caption"])[0]}
         wants = [str(x.get("story_id") if isinstance(x, dict) else x)
@@ -433,7 +438,7 @@ def wav_seconds(path: Path) -> float:
         return w.getnframes() / float(w.getframerate())
 
 
-def even_speed(query: dict, *, rate: float, low: float = 1.0, high: float = 1.45) -> float:
+def even_speed(query: dict, *, rate: float, low: float = 1.0, high: float = 1.8) -> float:
     """1秒あたりのモーラ数が `rate` になる速さ。文ごとの速さのばらつきを消す。純粋関数。
 
     VOICEVOX は語によって読む速さが違い、同じ speedScale でも文ごとに速く・遅く
@@ -457,10 +462,10 @@ class VoicevoxVoice:
     name = "voicevox"
 
     def __init__(self, url: str = "http://127.0.0.1:50021", speaker: int = 3,
-                 rate: float = 8.0, intonation: float = 1.1, pause: float = 0.4) -> None:
+                 rate: float = 9.6, intonation: float = 1.15, pause: float = 0.25) -> None:
         self.url = url.rstrip("/")
         self.speaker = speaker
-        self.rate = rate                # 1秒あたりのモーラ数（ニュースの読みでおよそ 7〜8）
+        self.rate = rate                # 1秒あたりのモーラ数（ニュースの読みで 7〜8。ショートは速め）
         self.intonation = intonation
         self.pause = pause              # 読点などの間の長さの倍率
 
@@ -489,7 +494,7 @@ class VoicevoxVoice:
                                       {"text": speech_text(text), "speaker": self.speaker}))
         query.update(speedScale=even_speed(query, rate=self.rate),
                      intonationScale=self.intonation, pauseLengthScale=self.pause,
-                     prePhonemeLength=0.04, postPhonemeLength=0.06)
+                     prePhonemeLength=0.02, postPhonemeLength=0.04)
         wav = self._post("/synthesis", {"speaker": self.speaker},
                          json.dumps(query).encode("utf-8"))
         out.write_bytes(wav)
@@ -502,8 +507,8 @@ def make_voice(config) -> Any:
         return VoicevoxVoice(url=str(os.environ.get("VOICEVOX_URL")
                                      or config.get("short.voicevox_url", "http://127.0.0.1:50021")),
                              speaker=int(config.get("short.voicevox_speaker", 3)),
-                             rate=float(config.get("short.voicevox_rate", 8.0)),
-                             pause=float(config.get("short.voicevox_pause", 0.4)))
+                             rate=float(config.get("short.voicevox_rate", 9.6)),
+                             pause=float(config.get("short.voicevox_pause", 0.25)))
     # 有料の音声（ElevenLabs・Gemini の音声合成・vidIQ など）は使わない（本人の方針: 基本は無料）
     raise ValueError(f"使えない音声: {kind}")
 
@@ -512,9 +517,9 @@ def make_voice(config) -> Any:
 
 #: 声と声の間（秒）。続きの文は詰め、話題が変わるところだけ少し空ける。一律だと
 #: 区切りが分からず、長すぎると「謎の間」になる（試作2、本人の指摘）
-GAP_SENTENCE = 0.1
-GAP_TOPIC = 0.32
-TAIL = 0.5
+GAP_SENTENCE = 0.02
+GAP_TOPIC = 0.12
+TAIL = 0.4
 
 
 @dataclass
@@ -578,11 +583,11 @@ def _esc(text: Any) -> str:
 
 
 def caption_html(text: str) -> str:
-    """字幕の HTML。小さい「っ」や「ー」の前で改行させない（試作「は／っきり」）。純粋関数。
+    """字幕の HTML。小さい「っ」や「ー」の前と「のだ」の途中で改行させない（試作「は／っきり」）。純粋関数。
 
     Chrome の文節での折り返しは、まれに語の途中で切る。改行を禁じる見えない文字を挟む。
     """
-    return re.sub(r"(?=[っゃゅょぁぃぅぇぉッャュョァィゥェォー])", "\u2060", _esc(text))
+    return re.sub(r"(?=[っゃゅょぁぃぅぇぉッャュョァィゥェォー])|(?<=の)(?=だ)", "\u2060", _esc(text))
 
 
 def text_width(text: str) -> float:
@@ -602,16 +607,19 @@ def fit_size(text: str, *, width: float = 960, largest: int = 140, smallest: int
 
 def _pop_words(text: str, emphasis: str, k0: float, step: float = 0.16, *,
                width: float = 960, largest: int = 140) -> str:
-    """見出しを塊ごとに弾ませる。「/」が塊の切れ目。大事な語は色を変えて大きく。純粋関数。"""
+    """見出し。1字ずつ大きく飛び込んで収まる。「/」が塊の切れ目。大事な語は色を変える。純粋関数。"""
     out = []
     chunks = [c for c in (text or "").split("/") if c.strip()] or [text or ""]
     for j, chunk in enumerate(chunks):
         chunk = chunk.strip()
-        inner = _esc(chunk)
-        if emphasis and emphasis in chunk:
-            inner = inner.replace(_esc(emphasis), f'<em>{_esc(emphasis)}</em>', 1)
+        at = chunk.find(emphasis) if emphasis else -1
+        chars = []
+        for c, ch in enumerate(chunk):
+            tag = "em" if at >= 0 and at <= c < at + len(emphasis) else "i"
+            chars.append(f'<{tag} style="--c:{c}">{_esc(ch) if ch != " " else "&nbsp;"}</{tag}>')
+        inner = "".join(chars)
         size = fit_size(chunk, emphasis=emphasis, width=width, largest=largest, smallest=44)
-        out.append(f'<span class="pop" style="--k:{k0 + step * j:.2f}s;font-size:{size}px">{inner}</span>')
+        out.append(f'<span class="fly" style="--k:{k0 + step * j:.2f}s;font-size:{size}px">{inner}</span>')
     return "".join(out)          # 塊は縦に並ぶ（h1 が縦の flex）
 
 
@@ -648,14 +656,24 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
     """
     layers: list[str] = []
     blocks: list[str] = []
+    stages: list[str] = []
+    shown = 0
     n_items = sum(b.kind == "item" for b in beats)
 
     for i, b in enumerate(beats):
         style = f"--s:{b.start:.3f}s;--d:{b.end - b.start:.3f}s"
         d = b.data
-        # 話題が変わるたびに背景をがらりと変える。動画ごとに始まりの色もずらす
-        theme = THEMES[(number * 3 + i) % len(THEMES)]
-        layers.append(f'<div class="bg {theme[0]}" style="{style};{_theme_css(theme)}"></div>')
+        # 1文ごとに背景と下段の絵を変える（参考の動画は約2秒ごと）。動画ごとに始まりの色もずらす
+        ends = b.marks[1:] + [b.end - b.start]
+        looks = d.get("visuals") or []
+        for j, (a, z) in enumerate(zip([0.0] + b.marks[1:], ends)):
+            theme = THEMES[(number * 3 + shown) % len(THEMES)]
+            shown += 1
+            layers.append(f'<div class="bg {theme[0]}" style="--s:{b.start + a:.3f}s;--d:{z - a:.3f}s;'
+                          f'{_theme_css(theme)}"></div>')
+            if j < len(looks):
+                stages.append(visuals_mod.stage_html(looks[j], b.start + a, z - a))
+        layers.append(f'<div class="ring" style="{style}"></div>')
         num = d.get("number") or ""
         if b.kind == "overview":
             marks = b.marks[1:] + [0.0] * 3      # ポイントは、それを読む文の頭で出す（1文目は導入）
@@ -675,8 +693,8 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
             blocks.append(f"""
 <section class="scene item" style="{style}">
   <div class="idx pop" style="--k:0.0s">{b.index}<small>/{n_items}</small></div>
-  <div class="card">{_pop_line("num", num, 0.5, width=760, largest=190, smallest=100)}
-    <h1>{_pop_words(d["headline"], d["emphasis"], 0.04, width=800, largest=96 if num else 136)}</h1>
+  <div class="card">{_pop_line("num", num, 0.35, width=760, largest=150, smallest=90)}
+    <h1>{_pop_words(d["headline"], d["emphasis"], 0.04, width=800, largest=92 if num else 130)}</h1>
     {_pop_line("note", d.get("note") or "", later, width=780, largest=50, smallest=32)}</div>
 </section>""")
         else:
@@ -705,6 +723,7 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
 <style>{css}</style></head><body>
 <div class="frame">
   {''.join(layers)}
+  {''.join(stages)}
   <div class="topbar"><span class="chip">{_esc(short["genre"])}</span><span class="chip sub">{_esc(date_label)} ・ {number}/{count}本目</span></div>
   {''.join(blocks)}
   <div class="ticker">{tickers}</div>
@@ -795,6 +814,8 @@ def make_video(short: dict, voice, out: Path, *, date_str: str,
     work = Path(tempfile.mkdtemp(prefix="morning-short-"))
     try:
         beats, cues, clips, total = build_timeline(short, voice, work)
+        sounds = sfx.write_sounds(work)
+        clips += [(sounds[name], at) for name, at in sfx.cues_for(beats) if at < total]
         audio = mix_audio(clips, total, work / "voice.wav")
         y, m, d = date_str.split("-")
         html = build_html(short, beats, cues, total=total, date_label=f"{int(m)}/{int(d)}",

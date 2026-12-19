@@ -4,7 +4,9 @@
  * （2026-11-30）と、同チャンネルで一番見られたショートの画面。そこから持ってきた決まり:
  * - 見せたいもの（大きな見出し）は1つにしぼり、中央付近 y 200〜1350 に大きく置く
  * - y 1350 より下（チャンネル名・題名）と、x 880 より右かつ y 1050 より下（いいね等）には
- *   小さい文字を置かない。サムネにするコマは上下 200px より内側
+ *   **小さい文字だけ**を置かない。範囲の中に小さくまとめず、背景や絵は画面いっぱいに広げる。
+ *   サムネにするコマは上下 200px より内側
+ * - 上に見出し、中央に要点の語と字幕、下に「出来事を演じる絵」（src/visuals.py）
  * - 画面のどこかが常に動いている（背景の模様は流れ続ける）
  * - 文字は大きく弾ませる。数字や大事な語は大きく・色を変える（黄）
  * - 分野が変わったら背景の色と模様をがらりと変える
@@ -76,11 +78,20 @@ em { font-style: normal; color: #FFE135; }
 /* --- 冒頭 --------------------------------------------------------------- */
 
 .hook, .next { display: flex; flex-direction: column; align-items: center; justify-content: center;
-               height: 900px; top: 190px; bottom: auto; text-align: center; }
+               height: 640px; top: 230px; bottom: auto; text-align: center; }
 .scene h1 { display: flex; flex-direction: column; align-items: center; line-height: 1.16;
             -webkit-text-stroke: 0; text-shadow: none; }
-.scene h1 .pop { white-space: nowrap; margin: 4px 0; }
-.scene h1 em { font-size: 1.12em; }
+.scene h1 .fly { white-space: nowrap; margin: 4px 0; paint-order: stroke fill;
+                 -webkit-text-stroke: 16px #1B1838; text-shadow: 0 12px 0 #1B1838; }
+.fly i, .fly em { display: inline-block; font-style: normal;
+  animation: fly 0.26s cubic-bezier(.2, .9, .3, 1.15) calc(var(--s) + var(--k) + var(--c) * 0.035s) 1 both; }
+@keyframes fly { 0% { opacity: 0; transform: scale(3.4) rotate(14deg) translateY(-40px); }
+                 45% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+/* 場面の頭で広がる輪 */
+.ring { position: absolute; left: 540px; top: 560px; width: 10px; height: 10px; margin: -5px; border-radius: 50%;
+        box-shadow: 0 0 0 1px #FFFFFF; opacity: 0; animation: ring 0.5s ease-out var(--s) 1 none; }
+@keyframes ring { from { transform: scale(8); opacity: 1; } to { transform: scale(150); opacity: 0; } }
+.scene h1 em { color: #FFE135; }
 /* 一番効く数字。白い札に赤で大きく */
 .num {
   white-space: nowrap; line-height: 1.05; color: #E8202E; background: #FFFFFF;
@@ -110,9 +121,9 @@ em { font-style: normal; color: #FFE135; }
 
 /* --- 今日のポイント（最初に全体像） ----------------------------------- */
 
-.overview { padding: 300px 60px 0; }
-.overview .otitle { display: block; text-align: center; font-size: 104px; line-height: 1.1; color: #FFE135; }
-.cards { list-style: none; margin-top: 34px; display: flex; flex-direction: column; gap: 26px; }
+.overview { padding: 286px 60px 0; }
+.overview .otitle { display: block; text-align: center; font-size: 104px; line-height: 1; color: #FFE135; }
+.cards { list-style: none; margin-top: 24px; display: flex; flex-direction: column; gap: 22px; }
 .cards li {
   display: flex; align-items: center; gap: 28px;
   line-height: 1.2; white-space: nowrap; color: #1B1838; background: #FFFFFF;
@@ -127,19 +138,19 @@ em { font-style: normal; color: #FFE135; }
 
 .topbar { position: absolute; left: 60px; right: 60px; top: 190px; display: flex; gap: 20px; }
 .chip.sub { color: #FFFFFF; background: #1B1838; font-size: 32px; padding: 17px 26px; }
-.item .idx { position: absolute; right: 60px; top: 176px; font-size: 92px; line-height: 1; color: #FFE135; }
+.item .idx { position: absolute; right: 60px; top: 168px; font-size: 92px; line-height: 1; color: #FFE135; }
 .item .idx small { font-size: 52px; color: #FFFFFF; }
 .card {
-  position: absolute; left: 70px; right: 70px; top: 290px; height: 600px;
+  position: absolute; left: 70px; right: 70px; top: 280px; height: 540px;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   background: #FFFFFF; border: 10px solid #1B1838; border-radius: 48px; box-shadow: 0 16px 0 #1B1838;
   text-align: center;
 }
-.card .pop { -webkit-text-stroke: 0; text-shadow: none; }
+.card .pop, .scene .card h1 .fly { -webkit-text-stroke: 0; text-shadow: none; }
 .card h1 { color: #1B1838; }
-.card h1 em { color: #E8202E; }
-.card .num { border: 0; box-shadow: none; padding: 0; margin-bottom: 6px; }
-.card .note { margin-top: 18px; color: #FFFFFF; background: #1B1838; border-radius: 18px;
+.scene .card h1 em { color: #E8202E; }
+.card .num { border: 0; background: none; box-shadow: none; padding: 0; margin-bottom: 6px; }
+.card .note { margin-top: 12px; color: #FFFFFF; background: #1B1838; border-radius: 18px;
               padding: 8px 26px 12px; line-height: 1.2; white-space: nowrap; }
 
 /* --- 字幕（上に要点の大きな1語、下に小さな字幕）・クレジット ------------- */
@@ -150,19 +161,118 @@ em { font-style: normal; color: #FFE135; }
 .key .word { color: #FFE135; line-height: 1.1; white-space: nowrap; }
 
 /* 字幕は中央寄り、右下の UI（x 880 より右）にかからない幅 */
-.captions { position: absolute; left: 60px; width: 820px; top: 1060px; height: 280px; }
+.captions { position: absolute; left: 60px; width: 960px; top: 972px; height: 220px; z-index: 3; }
 .cap {
   position: absolute; left: 0; right: 0; top: 0;
-  font-size: 52px; line-height: 1.36; color: #FFFFFF;
+  font-size: 54px; line-height: 1.32; color: #FFFFFF;
   -webkit-text-stroke: 12px #1B1838; text-shadow: 0 6px 0 #1B1838;
   opacity: 0;
   animation: show var(--d) steps(1, end) var(--s) 1 none;
 }
 
-.credit { position: absolute; left: 60px; top: 1360px; font-size: 30px; font-weight: 700;
+.credit { position: absolute; left: 28px; bottom: 20px; z-index: 4; font-size: 26px; font-weight: 700;
           color: rgba(255, 255, 255, 0.85); }
 
 .progress { position: absolute; left: 0; right: 0; top: 0; height: 14px; background: rgba(27, 24, 56, 0.6); }
 .progress i { display: block; height: 100%; width: 0; background: #FFE135;
               animation: grow var(--d) linear 0s 1 both; }
 @keyframes grow { from { width: 0; } to { width: 100%; } }
+
+/* --- 下段: 出来事を演じる絵（src/visuals.py） ----------------------------- */
+
+.stage { position: absolute; left: 0; right: 0; top: 1130px; height: 790px; opacity: 0;
+         animation: show var(--d) steps(1, end) var(--s) 1 none; }
+.spot { position: absolute; left: -90px; right: -90px; top: 70px; height: 900px; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.30); border: 10px solid rgba(255, 255, 255, 0.55); }
+.obj { position: absolute; width: 540px; left: 270px; top: 60px; text-align: center;
+       animation: drop 0.32s cubic-bezier(.2, 1.5, .4, 1) var(--s) 1 both; }
+.obj .pic { width: 540px; height: 540px; }
+.obj svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 12px 0 rgba(27, 24, 56, 0.55)); }
+.obj b { display: inline-block; margin-top: 10px; font-size: 56px; line-height: 1.1; white-space: nowrap; color: #1B1838;
+         background: #FFFFFF; border: 7px solid #1B1838; border-radius: 999px; padding: 8px 30px 12px; }
+.pair .obj { width: 460px; top: 130px; }
+.pair .obj .pic { width: 460px; height: 460px; }
+.pair .a { left: 30px; }
+.pair .b { left: 590px; animation-delay: calc(var(--s) + 0.1s); }
+@keyframes drop { 0% { opacity: 0; transform: translateY(260px) scale(0.4); } 100% { opacity: 1; transform: none; } }
+
+.obj .pic { animation: sway 1.1s ease-in-out var(--s) infinite alternate; }
+@keyframes sway { from { transform: translateY(0) rotate(-3deg); } to { transform: translateY(-22px) rotate(3deg); } }
+
+.fx { position: absolute; width: 150px; height: 150px; }
+.fx svg { width: 100%; height: 100%; display: block; }
+
+/* a から b へ飛ぶ物 */
+.shot { left: 350px; top: 290px; z-index: 2; opacity: 0;
+        animation: shot 0.75s linear calc(var(--s) + 0.3s + var(--i) * 0.25s) infinite; }
+@keyframes shot { 0% { opacity: 1; transform: translate(0, 0) rotate(0) scale(0.6); }
+                  85% { opacity: 1; } 100% { opacity: 0; transform: translate(340px, 10px) rotate(200deg) scale(1); } }
+.give .shot { animation-duration: 1s; animation-delay: calc(var(--s) + 0.3s + var(--i) * 0.5s); }
+.leak .shot { animation-duration: 0.9s; animation-delay: calc(var(--s) + 0.3s + var(--i) * 0.3s); }
+.lane { position: absolute; left: 400px; width: 300px; top: 356px; height: 18px; border-radius: 9px;
+        background: repeating-linear-gradient(90deg, #FFFFFF 0 30px, transparent 30px 54px);
+        animation: lane 0.5s linear var(--s) infinite; }
+@keyframes lane { from { background-position: 0 0; } to { background-position: 54px 0; } }
+
+/* 攻撃: a が突っ込み、b が揺れて火花 */
+.attack .a .pic, .block .a .pic, .love .a .pic { animation: lunge 0.5s ease-in-out var(--s) infinite alternate; }
+@keyframes lunge { from { transform: translateX(-30px) rotate(-8deg); } to { transform: translateX(60px) rotate(10deg); } }
+.attack .b .pic { animation: shake 0.16s linear calc(var(--s) + 0.6s) infinite alternate; }
+@keyframes shake { from { transform: translate(-12px, 5px) rotate(-5deg); } to { transform: translate(12px, -5px) rotate(5deg); } }
+.hit { width: 290px; height: 290px; left: 560px; top: 100px; opacity: 0;
+       animation: hit 0.5s ease-out calc(var(--s) + 0.7s) infinite; }
+@keyframes hit { 0% { opacity: 1; transform: scale(0.3) rotate(0); } 60% { opacity: 1; transform: scale(1.15) rotate(20deg); }
+                 100% { opacity: 0; transform: scale(1.3) rotate(30deg); } }
+.block .shot { animation-name: bounce; animation-duration: 0.9s; }
+@keyframes bounce { 0% { opacity: 1; transform: translate(0, 0) scale(0.7); } 50% { opacity: 1; transform: translate(190px, 0) scale(1); }
+                    100% { opacity: 0; transform: translate(40px, -330px) rotate(-260deg) scale(0.8); } }
+.block .hit { left: 440px; top: 240px; animation: drop 0.3s ease-out calc(var(--s) + 0.2s) 1 both; }
+
+/* 漏れ: 書類が飛び散る・警告 */
+.burst { left: 465px; top: 300px; opacity: 0; animation: burst 1s ease-out calc(var(--s) + 0.25s + var(--i) * 0.2s) infinite; }
+@keyframes burst { 0% { opacity: 1; transform: rotate(calc(var(--i) * 62deg - 124deg)) translateY(0) scale(0.4); }
+                   80% { opacity: 1; } 100% { opacity: 0; transform: rotate(calc(var(--i) * 62deg - 124deg)) translateY(-360px) scale(1.2); } }
+.mark { left: 760px; top: 90px; width: 190px; height: 190px;
+        animation: pop 0.3s ease-out calc(var(--s) + 0.4s) 1 both, blink 0.4s linear calc(var(--s) + 0.7s) infinite alternate; }
+.pair .mark { left: 340px; top: 70px; width: 160px; height: 160px; }
+@keyframes blink { from { transform: scale(1); } to { transform: scale(1.18) rotate(6deg); } }
+.mark.late { animation-delay: calc(var(--s) + 0.9s), calc(var(--s) + 1.2s); }
+
+.rise { left: calc(330px + var(--i) * 95px); top: 190px; width: 130px; height: 130px; opacity: 0;
+        animation: rise 1.1s ease-out calc(var(--s) + 0.3s + var(--i) * 0.22s) infinite; }
+@keyframes rise { 0% { opacity: 0; transform: translateY(80px) scale(0.3); } 30% { opacity: 1; }
+                  100% { opacity: 0; transform: translateY(-190px) scale(1.2) rotate(14deg); } }
+.say { left: 270px; top: 0; width: 220px; height: 220px; animation: say 1.2s ease-in-out calc(var(--s) + var(--i) * 0.6s) infinite both; }
+.say.r { left: 560px; top: 20px; }
+.say.r svg { transform: scaleX(-1); }
+@keyframes say { 0%, 100% { opacity: 0; transform: scale(0.3); } 20%, 75% { opacity: 1; transform: scale(1); } }
+.versus { z-index: 2; left: 430px; top: 210px; width: 220px; height: 220px; border-radius: 50%; background: #FFE135; border: 10px solid #1B1838;
+      color: #E8202E; font-size: 110px; line-height: 196px; text-align: center;
+      animation: pop 0.3s ease-out calc(var(--s) + 0.3s) 1 both, blink 0.5s ease-in-out calc(var(--s) + 0.6s) infinite alternate; }
+.arrow { left: 20px; top: 190px; width: 280px; height: 340px; }
+.arrow.r { left: 780px; }
+.up .arrow { animation: goup 0.8s ease-out calc(var(--s) + var(--i) * 0.4s) infinite both; }
+.down .arrow { animation: godown 0.8s ease-in calc(var(--s) + var(--i) * 0.4s) infinite both; }
+@keyframes goup { 0% { opacity: 0; transform: translateY(190px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(-150px); } }
+@keyframes godown { 0% { opacity: 0; transform: translateY(-150px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(190px); } }
+.up .obj .pic { animation: grow2 1.4s ease-out var(--s) 1 both; }
+.down .obj .pic { animation: shrink 1.4s ease-in-out var(--s) 1 both; }
+@keyframes grow2 { from { transform: scale(0.6); } to { transform: scale(1.12); } }
+@keyframes shrink { from { transform: scale(1.12); } to { transform: scale(0.72) translateY(60px); } }
+.tool { left: 60px; top: 120px; width: 320px; height: 320px; z-index: 2; transform-origin: 20% 80%;
+        animation: turn 0.4s ease-in-out var(--s) infinite alternate; }
+@keyframes turn { from { transform: rotate(-18deg); } to { transform: rotate(24deg); } }
+.rays { position: absolute; left: -210px; top: -440px; width: 1500px; height: 1500px; border-radius: 50%;
+        background: repeating-conic-gradient(rgba(255, 255, 255, 0.5) 0 9deg, transparent 9deg 18deg);
+        -webkit-mask: radial-gradient(circle, #000 20%, transparent 62%); animation: spin 14s linear var(--s) infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.stop .obj svg { filter: grayscale(0.85) drop-shadow(0 12px 0 rgba(27, 24, 56, 0.55)); }
+.stamp { left: 600px; top: 300px; width: 320px; height: 320px; animation: slam 0.25s ease-in calc(var(--s) + 0.45s) 1 both; }
+@keyframes slam { 0% { opacity: 0; transform: scale(3) rotate(-20deg); } 100% { opacity: 1; transform: scale(1) rotate(-6deg); } }
+.fast .line { position: absolute; right: -400px; top: calc(90px + var(--i) * 92px); width: 420px; height: 22px; border-radius: 11px;
+              background: #FFFFFF; animation: dash 0.45s linear calc(var(--s) + var(--i) * 0.07s) infinite; }
+@keyframes dash { to { transform: translateX(-1900px); } }
+.fast .obj .pic { animation: shake 0.12s linear var(--s) infinite alternate; }
+.q { left: calc(60px + var(--i) * 730px - var(--i) * var(--i) * 100px); top: calc(200px - var(--i) * 40px); width: 240px; height: 260px; font-size: 230px; line-height: 1;
+     color: #FFE135; paint-order: stroke fill; -webkit-text-stroke: 20px #1B1838;
+     animation: say 1.4s ease-in-out calc(var(--s) + var(--i) * 0.3s) infinite both; }
