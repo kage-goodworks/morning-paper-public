@@ -55,7 +55,7 @@ Workers: `cd workers && node --test && npx wrangler@4 deploy`
 - 声: VOICEVOX のずんだもん（無料）。文ごとに読む速さをそろえ、名前の途中の「・」で止まらないようにしている。クレジット「VOICEVOX:ずんだもん」を出す
 - 見た目: 本人が参考に挙げた「かぷぷ | Midnight Cupcakes」の AI 動画編集のやり方に寄せた（決まりは `templates/short.css` の頭）。上に見出し（1字ずつ飛び込む）、中央に要点の語と字幕、下3分の1に**出来事を演じる絵**（`src/visuals.py`。1文ごとに替わる）
 - 絵: 台本が「動きの型（攻撃・漏れ・修正など14種）」と「物（AI・クラウド・銀行など36種）」を選ぶ。絵は自作の SVG で、会社のロゴは使わず名前の札を添える。選べていない文は、文の言葉から選ぶ
-- 効果音: `src/sfx.py` で合成（素材を使わない）
+- 効果音と BGM: 自作（`scripts/build_audio.py` で合成して `assets/audio/` に置く。素材サイトの音は再配布が制限され、公開リポジトリに置けない）。曲は分野ごとに5曲、どの音をどこで鳴らすかは `src/sfx.py`、混ぜ方は `short.mix_audio`（声がある間は BGM を下げる）
 - 作り: 朝の処理（`src/main.py` → `src/short.py` の `run_daily`）。Gemini が全部の動画の台本と知識メモを1回で書く → VOICEVOX（Actions では Docker）→ HTML を Playwright で1コマずつ撮り ffmpeg で MP4（2本ずつ同時に）→ 一覧のチャンネルへ1通で投稿
 - 縮退: 一部だけ作れなかった日は作れた分を出す。1本も作れない日は従来の一覧（記事化のボタン付き）を出す。`short.enabled: false` で従来の一覧だけに戻る
 - PC での試作: VOICEVOX を起動して `python -m src.short --script state/short.json --out 出力フォルダ`（`--only 2` で2本目だけ）

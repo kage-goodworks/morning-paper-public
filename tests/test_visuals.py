@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
-from src import sfx, visuals
+from src import sfx, short, visuals
 
 CSS = (Path(__file__).resolve().parents[1] / "templates" / "short.css").read_text(encoding="utf-8")
 
@@ -47,15 +48,36 @@ def test_動きの名前が部品の名前とぶつからない():
         assert not re.search(rf"^\\.{act}\\s*[{{,]", CSS, re.M), act
 
 
-def test_効果音を合成し_場面と動きに合わせて鳴らす(tmp_path):
-    sounds = sfx.write_sounds(tmp_path)
-    assert {*sfx.BY_ACT.values(), "pop", "whoosh"} <= set(sounds)
-    for path in sounds.values():
-        with wave.open(str(path), "rb") as w:
-            data = w.readframes(w.getnframes())
-            assert w.getnframes() / w.getframerate() < 0.5
-        peak = max(abs(int.from_bytes(data[i:i + 2], "little", signed=True)) for i in range(0, len(data), 2))
-        assert 0.12 < peak / 32767 < 0.14                   # 声より小さく、どの音も同じ高さ
-    beat = SimpleNamespace(start=10.0, marks=[0.0, 2.0],
-                           data={"visuals": [{"act": "attack"}, {"act": "give"}]})
-    assert sfx.cues_for([beat]) == [("whoosh", 10.0), ("hit", 10.7), ("pop", 12.12)]
+def test_音のファイルがそろい_場面と動きに合わせて鳴らす():
+    for names, _ in sfx.KINDS.values():
+        assert all((sfx.FOLDER / f"{n}.ogg").exists() for n in names)
+    assert {kind for kind, _ in sfx.BY_ACT.values()} <= set(sfx.KINDS) and set(sfx.BY_ACT) <= set(visuals.ACTS)
+    beats = [SimpleNamespace(start=0.0, marks=[0.0], data={"visuals": [{"act": "give"}]}),
+             SimpleNamespace(start=10.0, marks=[0.0, 2.0], data={"visuals": [{"act": "attack"}, {"act": "talk"}]})]
+    cues = [(p.stem, round(at, 2)) for p, at, _ in sfx.cues_for(beats)]
+    # 同じ種類は順に別の音を使い、始まりより前には出ない
+    assert cues == [("whoosh-1", 0.0), ("pop-1", 0.1), ("whoosh-2", 9.88), ("zap", 10.44), ("pop-2", 12.1)]
+
+
+def test_分野に合う曲を選ぶ():
+    picked = [sfx.bgm_for(g) for g in ("今日のトップ", "くらし", "セキュリティ", "AI", "開発・クラウド", "知らない分野")]
+    assert [p.stem for p in picked] == ["bgm-top", "bgm-life", "bgm-security", "bgm-ai", "bgm-dev", "bgm-dev"]
+    assert all(p.exists() for p in picked)
+
+
+def test_効果音とBGMを混ぜても_声の大きさを保ち_声の間はBGMが下がる(tmp_path):
+    """実際に混ぜて測る。前半だけに声の代わりの音を置く。"""
+    say = tmp_path / "say.wav"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=4", str(say)], check=True)
+
+    def level(path, a, b):
+        log = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-af",
+                              f"highpass=f=1500,highpass=f=1500,atrim={a}:{b},volumedetect", "-f", "null", "-"],
+                             capture_output=True, text=True, encoding="utf-8", check=True).stderr
+        return float(re.search(r"mean_volume: (-?[\d.]+)", log)[1])
+
+    out = short.mix_audio([(say, 0.0)], 8.0, tmp_path / "mix.wav", bgm=sfx.bgm_for("くらし"),
+                          sounds=[(sfx.FOLDER / "pop-1.ogg", 5.0, 0.0)])
+    with wave.open(str(out), "rb") as w:
+        assert abs(w.getnframes() / w.getframerate() - 8.0) < 0.05
+    assert level(out, 5.5, 7) > level(out, 1, 3.5) + 1.5

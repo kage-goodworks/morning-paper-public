@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from . import note as note_mod
-from . import sfx
+from . import sfx as sfx_mod
 from . import visuals as visuals_mod
 
 WIDTH = 1080
@@ -790,21 +790,59 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
     return out
 
 
-def mix_audio(clips: list[tuple[Path, float]], total: float, out: Path) -> Path:
-    """文ごとの音声を読み始めの時刻に置いて1本にする。音量は YouTube の目安 -14 LUFS。"""
-    ffmpeg = shutil.which("ffmpeg")
-    inputs: list[str] = []
-    filters: list[str] = []
-    for i, (clip, start) in enumerate(clips):
-        inputs += ["-i", str(clip)]
-        ms = int(start * 1000)
-        filters.append(f"[{i}:a]aresample=48000,adelay={ms}|{ms}[a{i}]")
-    mix = "".join(f"[a{i}]" for i in range(len(clips)))
-    filters.append(f"{mix}amix=inputs={len(clips)}:normalize=0,apad,atrim=0:{total:.3f},"
-                   "loudnorm=I=-14:TP=-1.5:LRA=11[out]")
-    subprocess.run([ffmpeg, "-y", "-loglevel", "error", *inputs,
-                    "-filter_complex", ";".join(filters), "-map", "[out]",
-                    "-ac", "2", str(out)], check=True)
+def _ffmpeg(*args: str) -> None:
+    """音の処理。ふつうは数秒。終わらないことがあったので（2026-12-19）、打ち切って1回だけやり直す。"""
+    cmd = [shutil.which("ffmpeg"), "-nostdin", "-y", "-loglevel", "error", *args]
+    try:
+        subprocess.run(cmd, check=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        subprocess.run(cmd, check=True, timeout=120)
+
+
+def mix_audio(clips: list[tuple[Path, float]], total: float, out: Path, *,
+              sounds: list[tuple[Path, float, float]] = (), bgm: Path | None = None,
+              sfx_db: float = -6.0, bgm_db: float = -10.0) -> Path:
+    """声・効果音・BGM を1本にする。全体は YouTube の目安 -14 LUFS。
+
+    先に声だけを -16 LUFS にそろえ、効果音と BGM の大きさは声との差（dB）で決める。
+    BGM は声がある間だけさらに下げ、間で戻す。声が埋もれず、黙った所も寂しくならない。
+    """
+    def place(files, first: int = 0) -> tuple[list[str], list[str], str]:
+        inputs, filters = [], []
+        for i, (clip, start, gain) in enumerate(files, first):
+            inputs += ["-i", str(clip)]
+            ms = int(start * 1000)
+            filters.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain:.1f}dB,"
+                           f"adelay={ms}|{ms}[a{i}]")
+        names = "".join(f"[a{i}]" for i in range(first, first + len(files)))
+        return inputs, filters, f"{names}amix=inputs={len(files)}:normalize=0,apad=whole_dur={total:.3f},atrim=0:{total:.3f}"
+
+    voice = out.with_name("voice-only.wav")
+    inputs, filters, mix = place([(c, at, 0.0) for c, at in clips])
+    _ffmpeg(*inputs, "-filter_complex", ";".join([*filters, f"{mix},loudnorm=I=-16:TP=-2:LRA=11,aresample=48000[out]"]),
+            "-map", "[out]", str(voice))
+
+    level = -16.0 - sfx_mod.BASE_LUFS
+    inputs, filters, buses = ["-i", str(voice)], ["[0:a]asplit[say][key]"], ["[say]"]
+    if bgm:
+        # 繰り返しは先に有限の長さで書き出す（終わりのない入力を混ぜると、まれに ffmpeg が止まらなくなる）
+        looped = out.with_name("bgm-loop.wav")
+        _ffmpeg("-stream_loop", "-1", "-i", str(bgm), "-t", f"{total:.3f}", "-ar", "48000", str(looped))
+        inputs += ["-i", str(looped)]
+        filters.append(f"[1:a]aresample=48000,atrim=0:{total:.3f},volume={level + bgm_db:.1f}dB,"
+                       f"afade=t=out:st={max(0.0, total - 0.9):.3f}:d=0.9[music]")
+        filters.append("[music][key]sidechaincompress=threshold=0.03:ratio=2.5:attack=25:release=260[bed]")
+        buses.append("[bed]")
+    else:
+        filters.append("[key]anullsink")
+    if sounds:
+        more, rows, mix = place([(f, at, level + sfx_db + gain) for f, at, gain in sounds], 2 if bgm else 1)
+        inputs += more
+        filters += [*rows, f"{mix}[fx]"]
+        buses.append("[fx]")
+    filters.append(f"{''.join(buses)}amix=inputs={len(buses)}:normalize=0:duration=first,volume=1.6dB,"
+                   "alimiter=limit=0.84:level=false[out]")
+    _ffmpeg(*inputs, "-filter_complex", ";".join(filters), "-map", "[out]", "-ar", "48000", "-ac", "2", str(out))
     return out
 
 
@@ -814,9 +852,9 @@ def make_video(short: dict, voice, out: Path, *, date_str: str,
     work = Path(tempfile.mkdtemp(prefix="morning-short-"))
     try:
         beats, cues, clips, total = build_timeline(short, voice, work)
-        sounds = sfx.write_sounds(work)
-        clips += [(sounds[name], at) for name, at in sfx.cues_for(beats) if at < total]
-        audio = mix_audio(clips, total, work / "voice.wav")
+        audio = mix_audio(clips, total, work / "voice.wav",
+                          sounds=[c for c in sfx_mod.cues_for(beats) if c[1] < total],
+                          bgm=sfx_mod.bgm_for(short["genre"]))
         y, m, d = date_str.split("-")
         html = build_html(short, beats, cues, total=total, date_label=f"{int(m)}/{int(d)}",
                           number=number, count=count)
