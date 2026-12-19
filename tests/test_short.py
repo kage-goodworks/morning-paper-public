@@ -322,8 +322,20 @@ def test_止まった動画は待たず_できた分だけ返す():
 
 def test_壊れた文字のある台本でも止まらない(tmp_path):
     short.keep_script(tmp_path, "2026-12-19", {"shorts": ["\ud800"]})
-    out = short._say(json.loads('{"speech": "\\ud83d\\ude00なのだ。"}'))
-    assert out["speech"] == "😀なのだ。"
+    assert short.load_json('["\\ud83d\\ude00", "a\\ud800"]') == ["😀", "a?"]
+
+
+def test_収集が長引いた日は動画を早く切り上げる():
+    cfg = {}
+    assert short.time_limits(cfg, 3 * 60, began=0.0) == (25 * 60, 30 * 60)
+    assert short.time_limits(cfg, 16 * 60, began=0.0) == (32 * 60, 33 * 60)
+    last, _ = short.time_limits(cfg, 34 * 60, began=0.0)
+    assert last < 34 * 60                       # もう作る時間が無い。従来の一覧を出す
+
+
+def test_声が起動しないときは待ち直さない():
+    with pytest.raises(short.NonRetryable):
+        short.VoicevoxVoice(url="http://127.0.0.1:9").wait_ready(0)
 
 
 def test_一覧の分野名とURLは書式として働かない():

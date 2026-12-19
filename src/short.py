@@ -326,6 +326,12 @@ def _entry(raw: dict, caption: str) -> dict:
             "use": str(raw.get("use") or "").strip(), "caption": caption}
 
 
+def load_json(text: str) -> Any:
+    """JSON を読む。片割れの文字（\\ud800 など）は保存も読み上げもできず落ちるので「?」にする。純粋関数。"""
+    plain = json.dumps(json.loads(text), ensure_ascii=False)
+    return json.loads(plain.encode("utf-8", "replace").decode("utf-8"))
+
+
 def parse_script(raw: str, cands: list[Candidate]) -> dict:
     """Gemini の返した台本を検証し、動画ごとの形 {"shorts": [...]} に整える。純粋関数。
 
@@ -337,9 +343,7 @@ def parse_script(raw: str, cands: list[Candidate]) -> dict:
     m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
     if not m:
         raise ValueError("台本の JSON が見つからない")
-    data = json.loads(m.group(0))
-    # 片割れの文字（\ud800 など）は保存も読み上げもできず、朝の処理ごと落ちる。「?」にする
-    data = json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
+    data = load_json(m.group(0))
     by_id = {c.story_id: c for c in cands}
     used: set[str] = set()
 
@@ -519,7 +523,8 @@ class VoicevoxVoice:
                     return
             except Exception:  # noqa: BLE001 - 起動待ち
                 if time.monotonic() > end:
-                    raise RuntimeError("VOICEVOX ENGINE に繋がりません")
+                    # もう十分待った。やり直してまた待つと、代わりの一覧まで遅れる
+                    raise NonRetryable("VOICEVOX ENGINE に繋がりません")
                 time.sleep(3)
 
     def synth(self, text: str, out: Path) -> float:
@@ -814,10 +819,13 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
         killer.daemon = True
         killer.start()
     try:
+        if deadline is not None and time.monotonic() > deadline:
+            raise NonRetryable("動画の撮影が時間切れ")
         with sync_playwright() as p:
             browser = p.chromium.launch(args=["--disable-gpu"])
             try:
                 page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT})
+                page.set_default_timeout(15000)
                 page.goto(page_path.resolve().as_uri())
                 page.evaluate("document.fonts.ready")
                 page.evaluate("document.getAnimations().forEach(a => a.pause())")
@@ -937,7 +945,7 @@ def knowledge_entries(script: dict, cands: list[Candidate], *, date_str: str) ->
             topic=knowledge.clean_topic(item["topic"]) or knowledge.UNSORTED,
             headline=item["caption"] or cand.title,
             facts=list(item["facts"]), use=item["use"],
-            sources=list(cand.urls), notes=list(cand.note_paths)))
+            sources=[u for u in cand.urls if safety.is_fetchable(u)], notes=list(cand.note_paths)))
     return out
 
 
@@ -955,7 +963,8 @@ def _link(title: str, cand: Candidate | None) -> str:
     # 1ブロックは3000字まで。長すぎる URL はリンクにしない（その分野の一覧ごと送れなくなる）
     if not safety.is_fetchable(url) or re.search(r"[|<>\s]", url) or len(url) > 1000:
         return safe
-    return f"<{url.replace('&', '&amp;')}|{safe.replace('|', '｜')}>"
+    link = f"<{url.replace('&', '&amp;')}|{safe.replace('|', '｜')}>"
+    return link if len(link) <= 2000 else safe
 
 
 def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800
@@ -982,8 +991,10 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800
             if chunks[-1] and len(chunks[-1]) + len(row) + 1 > limit:
                 chunks.append("")
             chunks[-1] += ("\n" if chunks[-1] else "") + row
-        out.append((title, [{"type": "section", "text": {"type": "mrkdwn", "text": c}}
-                            for c in chunks]))
+        # verbatim: 見出しの中の URL などを Slack に自動でリンクへ変えさせない
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": c, "verbatim": True}}
+                  for c in chunks]
+        out += [(title, blocks[j:j + 40]) for j in range(0, len(blocks), 40)]   # 1通50個まで
     return out
 
 
@@ -1010,7 +1021,7 @@ def keep_script(root: Path, date_str: str, script: dict) -> None:
 def load_kept(text: str, *, date_str: str | None = None) -> tuple[str, dict]:
     """`keep_script` の記録を (日付, 台本) に戻す。日付が食い違えば ValueError。純粋関数。"""
     kept = json.loads(text)
-    script = json.loads(kept["script"])
+    script = load_json(kept["script"])
     if date_str and kept["date"] != date_str:
         raise ValueError(f"台本は {kept['date']} の分で、{date_str} の動画には使えません")
     if not script.get("shorts"):
@@ -1024,6 +1035,8 @@ def load_kept(text: str, *, date_str: str | None = None) -> tuple[str, dict]:
             if part.get("kind") not in KINDS:
                 raise ValueError(f"使えない場面: {part.get('kind')}")
             short["parts"][i] = {**_say(part), "kind": part["kind"]}
+            if part["kind"] == "overview":
+                short["parts"][i]["points"] = [str(p)[:40] for p in part.get("points") or []][:3]
     return kept["date"], script
 
 
@@ -1056,6 +1069,20 @@ def run_until(work, jobs: list[tuple], *, workers: int, stop: float) -> dict:
         return dict(made)
 
 
+def time_limits(config, now: float, *, began: float | None) -> tuple[float, float]:
+    """朝の処理の時間切れ（40分）で全部を失わないための2つの期限（monotonic）。純粋関数。
+
+    last を過ぎたら次の本を作り始めない。stop を過ぎたら作りかけもやめ、できた分だけ出す。
+    `began` は朝の処理の開始。収集が長引いた日は、その分だけ早く切り上げる。
+    """
+    last = now + 60 * float(config.get("short.budget_minutes", 22))
+    stop = last + 60 * float(config.get("short.grace_minutes", 5))
+    if began is not None:
+        stop = min(stop, began + 60 * float(config.get("short.stop_minutes", 33)))
+        last = min(last, stop - 60)
+    return last, stop
+
+
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
               labels: dict[str, str]) -> list[dict]:
     """朝の処理の最後に、動画を作って一覧のチャンネルへ1通で出す。知識ノートも積む。
@@ -1083,6 +1110,11 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
     if llm is None:
         run.note_status("動画: 台本を書く AI が無いため作りません")
         return []
+    maker = getattr(run.clients, "video", None)        # 試験用の差し替え（モック）
+    last, stop = time_limits(config, time.monotonic(), began=None if maker else _STARTED)
+    if time.monotonic() > last:
+        run.note_status("動画: 朝の処理が長引き、作る時間がありません")
+        return []
     topics = (knowledge.topic_names(knowledge.load_index(run))
               if knowledge.enabled(config) else [])
     script = run.guarded(
@@ -1092,7 +1124,6 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 台本を書けませんでした")
     if script is None:
         return []
-    maker = getattr(run.clients, "video", None)        # 試験用の差し替え（モック）
     if maker is None:
         keep_script(config.root, run.date_str, script)     # 本番だけ（モックは本物の state に触らない）
     out_dir = Path(tempfile.mkdtemp(prefix="morning-short-out-"))
@@ -1102,7 +1133,7 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
     def prepare_voice():
         voice = make_voice(config)
         if hasattr(voice, "wait_ready"):
-            voice.wait_ready()
+            voice.wait_ready(max(0.0, min(240.0, last - time.monotonic())))
         return voice
 
     voice = None
@@ -1119,15 +1150,6 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
             return maker.make(short, out, date_str=run.date_str)
         return make_video(short, voice, out, date_str=run.date_str, number=number, count=count,
                           deadline=stop)
-
-    # 朝の処理の時間切れ（40分）で全部を失わないための2つの期限。
-    # last: これを過ぎたら次の本を作り始めない。stop: 作りかけもやめ、できた分だけ出す
-    now = time.monotonic()
-    last = now + 60 * float(config.get("short.budget_minutes", 22))
-    stop = last + 60 * float(config.get("short.grace_minutes", 5))
-    if maker is None:           # 収集が長引いた日は、その分だけ早く切り上げる
-        stop = min(stop, _STARTED + 60 * float(config.get("short.stop_minutes", 33)))
-        last = min(last, stop - 60)
 
     def attempt(number: int, short: dict) -> Path:
         if time.monotonic() > last:

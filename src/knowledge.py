@@ -308,7 +308,7 @@ def render_index(index: Index, *, labels: dict[str, str], order: list[str],
         f"## 最近の追加（直近{recent_days}日）",
         "",
     ]
-    lines.extend(f"- {r.date} [[{link_target(r.path)}|{r.name}]] — {_one_line(r.headline)}"
+    lines.extend(f"- {r.date} [[{link_target(r.path)}|{r.name}]] — {_plain(r.headline)}"
                  for r in recent)
     if not recent:
         lines.append("（まだありません）")
