@@ -286,3 +286,63 @@ def test_1コマの撮影に失敗したら_そのコマだけ撮り直す():
 def test_字幕は小さいかなの前で改行しない():
     assert short.caption_html("はっきり<b>") == "は\u2060っきり&lt;b&gt;"
     assert short.caption_html("なのだ。") == "なの\u2060だ。"
+
+
+def test_長すぎる台本は文の切れ目で止める():
+    part = short._say({"speech": "あいうえおなのだ。" * 70, "headline": "長" * 500, "keys": ["鍵"] * 70})
+    assert len(short.split_sentences(part["speech"])) == short.MAX_SENTENCES == len(part["keys"])
+    assert part["caption"] == part["speech"] and len(part["headline"]) == 60
+    assert short._say({"speech": "あ" * 1000})["speech"] == ""       # 話題は「ほかにも」へ回る
+
+
+def test_動画が長くなりすぎたら次の話題に入らず締める(tmp_path):
+    class Slow:
+        def synth(self, text, out):
+            return 30.0
+    say = {"speech": "あ。", "caption": "あ。"}
+    parts = [{**say, "kind": k} for k in ("hook", "item", "item", "item", "next")]
+    beats, _, _, total = short.build_timeline({"parts": parts}, Slow(), tmp_path)
+    assert [b.kind for b in beats] == ["hook", "item", "next"] and total < 95
+
+
+def test_止まった動画は待たず_できた分だけ返す():
+    import threading
+    import time
+    began = time.monotonic()
+    forever = threading.Event()
+
+    def work(number, name):
+        if number == 1:
+            forever.wait(30)
+        return name
+    made = short.run_until(work, [(1, "a"), (2, "b"), (3, "c")], workers=2, stop=began + 1.0)
+    forever.set()
+    assert made == {2: "b", 3: "c"} and time.monotonic() - began < 5
+
+
+def test_壊れた文字のある台本でも止まらない(tmp_path):
+    short.keep_script(tmp_path, "2026-12-19", {"shorts": ["\ud800"]})
+    out = short._say(json.loads('{"speech": "\\ud83d\\ude00なのだ。"}'))
+    assert out["speech"] == "😀なのだ。"
+
+
+def test_一覧の分野名とURLは書式として働かない():
+    cand = short.Candidate("s_1", "題", "AI", urls=["http://127.0.0.1/admin"])
+    long = short.Candidate("s_2", "長", "AI", urls=["https://example.com/" + "a" * 3000])
+    script = {"shorts": [{"genre": "<!channel>", "more": [],
+                          "entries": [{"story_id": "s_1", "caption": ""}, {"story_id": "s_2", "caption": ""}]}]}
+    (title, blocks), = short.list_messages(script, [cand, long])
+    text = blocks[0]["text"]["text"]
+    assert "<" not in title and "<" not in text and len(text) < 3000
+
+
+def test_残した台本も同じ検査を通す():
+    def kept(date="2026-12-19", **part):
+        row = {"kind": "item", "speech": "あ。", "caption": "あ。", **part}
+        return json.dumps({"date": date, "script": json.dumps({"shorts": [{"genre": "AI", "parts": [row]}]})})
+    bad = {"act": 'x" onload="alert(1)', "a": {"icon": "ai", "label": ""}, "b": None}
+    _, script = short.load_kept(kept(visuals=[bad]))
+    assert "onload" not in json.dumps(script)
+    for text in (kept(kind='item" x="'), kept(date="../../x")):
+        with pytest.raises(ValueError):
+            short.load_kept(text)

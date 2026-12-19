@@ -39,17 +39,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 import wave
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import note as note_mod
+from . import safety
 from . import sfx as sfx_mod
 from . import visuals as visuals_mod
+from .retry import NonRetryable
+
+#: 朝の処理が始まった時刻の目安（main が最初に読み込む）。残り時間の計算に使う
+_STARTED = time.monotonic()
 
 WIDTH = 1080
 HEIGHT = 1920
@@ -254,17 +260,43 @@ def full_caption(speech: str, caption: str) -> str:
     return caption
 
 
+#: 1場面の読み上げの上限（文の数・全体の字数）。指示は1〜4文・60字ほど。AI が長すぎる
+#: 台本を書いても、声と撮影が時間切れにならないようにする
+MAX_SENTENCES = 5
+MAX_SPEECH = 200
+#: 画面に出す短い語の上限（字）。指示より十分長く、ふつうは切れない
+MAX_TEXT = {"headline": 60, "emphasis": 30, "number": 20, "note": 60}
+MAX_GENRE = 12
+
+
+def clip_speech(text: str) -> str:
+    """読み上げを上限までの文で止める。文の途中では切らない（1文目から長すぎれば空）。純粋関数。"""
+    out: list[str] = []
+    for sentence in split_sentences(text)[:MAX_SENTENCES]:
+        if sum(map(len, out)) + len(sentence) > MAX_SPEECH:
+            break
+        out.append(sentence)
+    return "".join(out)
+
+
 def _say(part: Any) -> dict:
     """1場面分（読み上げ・字幕・要点の語）を整える。"""
     part = dict(part) if isinstance(part, dict) else {}
-    part["speech"] = str(part.get("speech") or part.get("caption") or "").strip()
-    part["caption"] = full_caption(part["speech"], str(part.get("caption") or part["speech"]).strip())
+    whole = str(part.get("speech") or part.get("caption") or "").strip()
+    caption = str(part.get("caption") or whole).strip()
+    part["speech"] = whole
+    count = len(split_sentences(whole))
+    if count > MAX_SENTENCES or len(whole) > MAX_SPEECH:
+        part["speech"] = caption = clip_speech(whole)
+    if len(caption) > MAX_SPEECH:
+        caption = part["speech"]
+    part["caption"] = full_caption(part["speech"], caption)
     keys = part.get("keys")
-    keys = [str(k or "").strip() for k in keys] if isinstance(keys, list) else []
+    keys = [str(k or "").strip()[:30] for k in keys] if isinstance(keys, list) else []
     # 文の数と合わないと、違う文に違う語が付く。その場面では出さない
-    part["keys"] = keys if len(keys) == len(split_sentences(part["speech"])) else []
-    for name in ("headline", "emphasis", "number", "note"):
-        part[name] = str(part.get(name) or "").strip()
+    part["keys"] = keys[:len(split_sentences(part["speech"]))] if len(keys) == count else []
+    for name, limit in MAX_TEXT.items():
+        part[name] = str(part.get(name) or "").strip()[:limit]
     part["visuals"] = visuals_mod.clean(part.get("visuals"), split_sentences(part["caption"]),
                                         hint=part["headline"])
     return part
@@ -306,6 +338,8 @@ def parse_script(raw: str, cands: list[Candidate]) -> dict:
     if not m:
         raise ValueError("台本の JSON が見つからない")
     data = json.loads(m.group(0))
+    # 片割れの文字（\ud800 など）は保存も読み上げもできず、朝の処理ごと落ちる。「?」にする
+    data = json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
     by_id = {c.story_id: c for c in cands}
     used: set[str] = set()
 
@@ -326,7 +360,7 @@ def parse_script(raw: str, cands: list[Candidate]) -> dict:
             used.add(lead.story_id)
             parts = [hook]
             overview = _say(top.get("overview"))
-            points = [str(p).strip() for p in overview.get("points") or [] if str(p).strip()][:3]
+            points = [str(p).strip()[:40] for p in overview.get("points") or [] if str(p).strip()][:3]
             if points and overview["speech"]:
                 parts.append({**overview, "kind": "overview", "points": points})
             top_short = {"kind": "top", "genre": "今日のトップ", "parts": parts + beats,
@@ -357,7 +391,7 @@ def parse_script(raw: str, cands: list[Candidate]) -> dict:
                     "caption": split_sentences(first["caption"])[0]}
         wants = [str(x.get("story_id") if isinstance(x, dict) else x)
                  for group in ("items", "more") for x in sec.get(group) or []]
-        sections.append({"kind": "genre", "genre": str(sec.get("genre") or "ニュース").strip(),
+        sections.append({"kind": "genre", "genre": str(sec.get("genre") or "ニュース").strip()[:MAX_GENRE],
                          "parts": [hook] + items, "entries": entries, "more": [],
                          "_wants": wants})
     if not sections:
@@ -478,7 +512,6 @@ class VoicevoxVoice:
             return res.read()
 
     def wait_ready(self, seconds: float = 240.0) -> None:
-        import time
         end = time.monotonic() + seconds
         while True:
             try:
@@ -520,6 +553,8 @@ def make_voice(config) -> Any:
 GAP_SENTENCE = 0.02
 GAP_TOPIC = 0.12
 TAIL = 0.4
+#: ここを過ぎたら次の話題に入らず締める（秒）。ふつうは30秒前後。話題はスレッドの一覧に残る
+LAST_ITEM = 50.0
 
 
 @dataclass
@@ -529,6 +564,9 @@ class Cue:
     start: float
     end: float
     key: str = ""
+
+
+KINDS = ("hook", "overview", "item", "next")
 
 
 @dataclass
@@ -551,6 +589,8 @@ def build_timeline(short: dict, voice, work: Path
     t = 0.0
     n = index = 0
     for pos, part in enumerate(short["parts"]):
+        if part["kind"] == "item" and index and t > LAST_ITEM:
+            continue
         start = t
         marks: list[float] = []
         spoken = split_sentences(part["speech"])
@@ -720,6 +760,7 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
                         + _pop_line("word", c.key, 0.12, width=860, largest=92, smallest=48) + "</div>")
     css = (Path(__file__).resolve().parent.parent / "templates" / "short.css").read_text(encoding="utf-8")
     return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>{css}</style></head><body>
 <div class="frame">
   {''.join(layers)}
@@ -738,21 +779,20 @@ def take_frame(page, *, tries: int = 5, wait: float = 0.3) -> bytes:
 
     1コマのために数分の撮影を最初からやり直さないよう、そのコマだけ撮り直す。
     """
-    import time
     for left in range(tries - 1, -1, -1):
         try:
             return page.screenshot(type="jpeg", quality=90)
         except Exception as e:  # noqa: BLE001 - 最後の1回はそのまま投げる
             if not left:
                 raise
-            print(f"[撮り直し] 動画の1コマ: {str(e).splitlines()[0][:120]}", file=sys.stderr, flush=True)
+            print(f"[撮り直し] 動画の1コマ: {type(e).__name__}", file=sys.stderr, flush=True)
             time.sleep(wait)
     raise AssertionError("ここには来ない")
 
 
 def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
-                  *, fps: int = FPS, crf: int = 24) -> Path:
-    """1コマずつ撮って ffmpeg へ流し、音声と合わせる。"""
+                  *, fps: int = FPS, crf: int = 24, deadline: float | None = None) -> Path:
+    """1コマずつ撮って ffmpeg へ流し、音声と合わせる。`deadline`（monotonic）を過ぎたらやめる。"""
     from playwright.sync_api import sync_playwright
 
     ffmpeg = shutil.which("ffmpeg")
@@ -767,6 +807,12 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
            "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    # ffmpeg が受け取らなくなると書き込みで止まる。期限で ffmpeg を止めれば抜けられる
+    killer = None
+    if deadline is not None:
+        killer = threading.Timer(max(0.0, deadline - time.monotonic()), proc.kill)
+        killer.daemon = True
+        killer.start()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(args=["--disable-gpu"])
@@ -776,6 +822,8 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
                 page.evaluate("document.fonts.ready")
                 page.evaluate("document.getAnimations().forEach(a => a.pause())")
                 for i in range(frames):
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise NonRetryable("動画の撮影が時間切れ")
                     ms = i * 1000.0 / fps
                     page.evaluate(
                         "ms => document.getAnimations().forEach(a => a.currentTime = ms)", ms)
@@ -783,8 +831,17 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
             finally:
                 browser.close()
     finally:
-        proc.stdin.close()
-        proc.wait()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass                # ffmpeg が先に終わっている。下の終了コードで分かる
+        try:
+            proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+        if killer is not None:
+            killer.cancel()
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg が失敗しました（{proc.returncode}）")
     return out
@@ -847,7 +904,7 @@ def mix_audio(clips: list[tuple[Path, float]], total: float, out: Path, *,
 
 
 def make_video(short: dict, voice, out: Path, *, date_str: str,
-               number: int = 1, count: int = 1) -> Path:
+               number: int = 1, count: int = 1, deadline: float | None = None) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="morning-short-"))
     try:
@@ -858,7 +915,7 @@ def make_video(short: dict, voice, out: Path, *, date_str: str,
         y, m, d = date_str.split("-")
         html = build_html(short, beats, cues, total=total, date_label=f"{int(m)}/{int(d)}",
                           number=number, count=count)
-        return capture_video(html, total, audio, out, work)
+        return capture_video(html, total, audio, out, work, deadline=deadline)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -893,9 +950,10 @@ def post_text(date_str: str) -> str:
 
 
 def _link(title: str, cand: Candidate | None) -> str:
-    safe = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    safe = safety.slack_escape(title[:200])
     url = cand.urls[0] if cand and cand.urls else ""
-    if not url.startswith(("http://", "https://")) or re.search(r"[|<>\s]", url):
+    # 1ブロックは3000字まで。長すぎる URL はリンクにしない（その分野の一覧ごと送れなくなる）
+    if not safety.is_fetchable(url) or re.search(r"[|<>\s]", url) or len(url) > 1000:
         return safe
     return f"<{url.replace('&', '&amp;')}|{safe.replace('|', '｜')}>"
 
@@ -911,7 +969,7 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800
     out = []
     count = len(script["shorts"])
     for i, short in enumerate(script["shorts"], start=1):
-        title = f"{i}/{count}本目 {short['genre']}"
+        title = f"{i}/{count}本目 {safety.slack_escape(short['genre'])}"
         rows = [f"*{title}*"]
         for e in short["entries"]:
             cand = by_id.get(e["story_id"])
@@ -945,7 +1003,7 @@ def keep_script(root: Path, date_str: str, script: dict) -> None:
         path.write_text(json.dumps({"date": date_str,
                                     "script": json.dumps(script, ensure_ascii=False)},
                                    ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         pass        # 記録が残らなくても動画は出す
 
 
@@ -957,7 +1015,45 @@ def load_kept(text: str, *, date_str: str | None = None) -> tuple[str, dict]:
         raise ValueError(f"台本は {kept['date']} の分で、{date_str} の動画には使えません")
     if not script.get("shorts"):
         raise ValueError("前の形の台本です。作り直してください")
+    if safety.safe_date(kept["date"]) != kept["date"]:
+        raise ValueError("台本の日付が正しくありません")      # 出力のファイル名に使う
+    # 手で直した台本も、Gemini の返した台本と同じ検査を通す
+    for short in script["shorts"]:
+        short["genre"] = str(short.get("genre") or "ニュース")[:MAX_GENRE]
+        for i, part in enumerate(short["parts"]):
+            if part.get("kind") not in KINDS:
+                raise ValueError(f"使えない場面: {part.get('kind')}")
+            short["parts"][i] = {**_say(part), "kind": part["kind"]}
     return kept["date"], script
+
+
+def run_until(work, jobs: list[tuple], *, workers: int, stop: float) -> dict:
+    """`work(番号, …)` を並べて動かし、終わった分だけ {番号: 結果} で返す。
+
+    `stop`（monotonic）を過ぎたら、止まったままの仕事は待たずに戻る。スレッドは daemon に
+    する（ThreadPoolExecutor は終了時に全部の仕事を待つので、1本の停止で朝の処理ごと止まる）。
+    """
+    waiting = list(jobs)
+    made: dict = {}
+    lock = threading.Lock()
+
+    def loop() -> None:
+        while True:
+            with lock:
+                if not waiting or time.monotonic() > stop:
+                    return
+                job = waiting.pop(0)
+            result = work(*job)
+            with lock:
+                made[job[0]] = result
+
+    threads = [threading.Thread(target=loop, daemon=True) for _ in range(min(workers, len(jobs)))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(max(0.0, stop - time.monotonic()))
+    with lock:
+        return dict(made)
 
 
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
@@ -968,7 +1064,6 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
     （呼び出し側が従来の一覧を出す）。一部だけ作れなかった日は、作れた分を出す。
     全部の話題は元記事のリンク付きでスレッドに並べるので、動画が欠けても見出しは届く。
     """
-    import time
 
     from . import knowledge
     from . import slack as slack_io
@@ -1022,25 +1117,39 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         out = out_dir / f"news-{run.date_str}-{number}.mp4"
         if maker is not None:
             return maker.make(short, out, date_str=run.date_str)
-        return make_video(short, voice, out, date_str=run.date_str, number=number, count=count)
+        return make_video(short, voice, out, date_str=run.date_str, number=number, count=count,
+                          deadline=stop)
 
-    # 朝の処理の時間切れ（40分）で全部を失わないよう、この時間を過ぎたら次の本は作らない
-    deadline = time.monotonic() + 60 * float(config.get("short.budget_minutes", 22))
+    # 朝の処理の時間切れ（40分）で全部を失わないための2つの期限。
+    # last: これを過ぎたら次の本を作り始めない。stop: 作りかけもやめ、できた分だけ出す
+    now = time.monotonic()
+    last = now + 60 * float(config.get("short.budget_minutes", 22))
+    stop = last + 60 * float(config.get("short.grace_minutes", 5))
+    if maker is None:           # 収集が長引いた日は、その分だけ早く切り上げる
+        stop = min(stop, _STARTED + 60 * float(config.get("short.stop_minutes", 33)))
+        last = min(last, stop - 60)
 
-    def produce(job: tuple[int, dict]) -> Path | None:
-        number, short = job
-        if time.monotonic() > deadline:
+    def attempt(number: int, short: dict) -> Path:
+        if time.monotonic() > last:
+            raise NonRetryable("動画を作る時間が足りない")
+        return render(number, short)
+
+    def produce(number: int, short: dict) -> Path | None:
+        if time.monotonic() > last:
             run.note_status(f"動画: 時間が足りず {number}本目は作りませんでした")
             return None
-        return run.guarded(lambda: render(number, short),
+        return run.guarded(lambda: attempt(number, short),
                            target=f"動画の作成（{number}/{count}本目）",
                            impact="この動画は出ません。見出しはスレッドに出します",
                            default=None, status=f"動画: {number}本目を作れませんでした")
 
     # 1コマずつの撮影は長さの約5倍かかる。CPU が空くので同時に作る（順番は保つ）
     workers = 1 if maker is not None else max(1, int(config.get("short.workers", 2)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        videos = [v for v in pool.map(produce, enumerate(shorts, start=1)) if v is not None]
+    made = run_until(produce, list(enumerate(shorts, start=1)), workers=workers, stop=stop + 15)
+    for number in range(1, count + 1):
+        if number not in made:
+            run.note_status(f"動画: {number}本目は時間内に終わりませんでした")
+    videos = [made[n] for n in sorted(made) if made[n] is not None]
     if not videos:
         return []
     posted = run.guarded(
@@ -1080,6 +1189,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None, help="動画を置くフォルダ")
     parser.add_argument("--only", type=int, default=0, help="この番号の動画だけ作る")
     args = parser.parse_args(argv)
+    if args.date and safety.safe_date(args.date) != args.date:
+        parser.error("--date は YYYY-MM-DD で指定してください")
 
     cfg = load_config()
     if args.script:

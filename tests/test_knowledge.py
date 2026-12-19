@@ -219,3 +219,11 @@ def test_知識の保存に失敗しても記事化は成功のまま(tmp_path, 
                                     message_ts=morning["message_ts"])
     assert len(out["written"]) == 2 and out["failed"] is False
     assert any(line.startswith("知識: 保存に失敗") for line in run.status)
+
+
+def test_AIの書いた文は画像やリンクとして働かない():
+    e = knowledge.Entry(story_id="s1", date="2026-12-19", category="ai", topic="話題",
+                        headline="![x](https://example.com/a.png)", facts=["[[秘密]]<img src=x>"],
+                        use="![[埋め込み]]", sources=[], notes=[])
+    text = knowledge.render_entry(e)
+    assert "![" not in text and "[[" not in text and "<img" not in text

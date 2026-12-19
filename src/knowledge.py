@@ -127,11 +127,11 @@ def entry_from(*, story_id: str, title: str, category: str, body_md: str,
 
 def render_entry(entry: Entry) -> str:
     """主題ノートに足す1項目の Markdown。純粋関数。"""
-    lines = [f"## {entry.date} {_one_line(entry.headline)}",
+    lines = [f"## {entry.date} {_plain(entry.headline)}",
              f"<!-- story:{story_mark(entry.story_id)} -->", ""]
-    lines.extend(f"- {_one_line(f)}" for f in entry.facts)
+    lines.extend(f"- {_plain(f)}" for f in entry.facts)
     if entry.use:
-        lines.extend(["", f"**活かし方**: {_one_line(entry.use)}"])
+        lines.extend(["", f"**活かし方**: {_plain(entry.use)}"])
     refs: list[str] = []
     refs.extend(f"[[{link_target(n)}|元記事]]" for n in entry.notes)
     refs.extend(safety.markdown_link(_host(u), u) for u in entry.sources)
@@ -143,6 +143,14 @@ def render_entry(entry: Entry) -> str:
 def story_mark(story_id: str) -> str:
     """項目の印に使う話題の id。英数字と `_` `-` だけ残す。純粋関数。"""
     return re.sub(r"[^A-Za-z0-9_-]", "", story_id or "")[:40] or "unknown"
+
+
+def _plain(text: str) -> str:
+    """AI の書いた文を、書式として働かない1行にする。純粋関数。
+
+    `![](外部の画像)` や `[[リンク]]`、HTML が残ると、ノートを開いただけで外部へ読みに行く。
+    """
+    return _one_line(text).translate(str.maketrans("[]<>", "［］＜＞"))
 
 
 def _one_line(text: str) -> str:
