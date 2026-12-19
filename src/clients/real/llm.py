@@ -28,7 +28,7 @@ CLAUDE_MODEL = "claude-opus-5"
 
 #: 用途ごとの出力上限。記事は600〜900字が4〜5本なので余裕を見る。
 MAX_TOKENS = {"write": 16000, "weekly": 16000, "translate": 4000,
-              "youtube": 2000, "short": 12000}
+              "youtube": 2000, "short": 20000}
 
 GEMINI_MODEL = "gemini-flash-latest"  # 実際の値は config.yml の models.gemini
 #: 出力が途中で終わったときの理由。retry.call の再試行と降格に乗せる

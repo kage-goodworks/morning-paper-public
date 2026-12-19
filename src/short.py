@@ -1,4 +1,4 @@
-"""毎日のニュースの「総まとめ」ショート動画（縦 1080x1920、目安 1〜3分）。
+"""毎日のニュースのショート動画（縦 1080x1920）。1日最大5本、1本60秒以内。
 
 本人の方針（2026-12-18）:
 - 朝刊の毎日の成果物は、この動画にする。記事化（紙面）はしない。読むのが苦手でも、
@@ -7,21 +7,25 @@
   （動画で紹介した話題）は知識ノート（40_Knowledge/Tech）へ積み、環境の改善に使う
 - 費用は基本無料。声は VOICEVOX のずんだもん
 - 品質は少しずつ上げ、世に出せる水準を目指す
+- 1本に詰めず、トップ1本（一番驚く1話題）と分野ごとの数本に分ける。その日の話題は
+  漏らさず、読み上げか「ほかにも」の帯のどちらかに出す（2026-12-19）
 
 見た目と作りは、本人が参考に挙げた「かぷぷ | Midnight Cupcakes」の AI 動画編集の
 やり方に寄せる（決まりは `templates/short.css` の頭）。
 
 流れ（朝の処理 `main.run_morning` から `run_daily` を呼ぶ）:
 1. 題材: その日の一覧の話題と、元記事の本文の冒頭（朝に集めたもの。外へは取りに行かない）
-2. 台本: Gemini が1回で書く。冒頭の全体像（今日のポイント3つ）・分野ごとの紹介・
-   「ほかにも」の見出し・紹介した話題の知識（主題・事実・活かし方）
+2. 台本: Gemini が全部の動画の分を1回で書く。トップ（つかみ・今日のポイント3つ・説明）・
+   分野ごとの紹介・紹介した話題の知識（主題・事実・活かし方）。落とした話題は
+   `parse_script` が「ほかにも」へ足す
 3. 声: VOICEVOX ENGINE（Actions では Docker）。文ごとに速さをそろえ、間を詰める
 4. 映像: HTML（CSS アニメーション）を Playwright で1コマずつ撮り、ffmpeg で MP4 に
-5. 投稿: Slack の一覧のチャンネルへ動画1つ。作れなければ従来の一覧を出す（縮退）
+5. 投稿: Slack の一覧のチャンネルへ1通にまとめて出し、全話題の元記事リンクをスレッドに
+   並べる。1本も作れなければ従来の一覧を出す（縮退）
 6. 知識: 紹介した話題を知識ノートへ積む
 
 PC での試作: VOICEVOX を起動して
-`python -m src.short --date 2026-12-18 --script 台本.json --out 動画.mp4`
+`python -m src.short --script state/short.json --out 出力フォルダ`
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,8 +70,6 @@ THEMES = [
     ("dots", "#4F6BF0", "#7389F7"),     # 青の水玉
     ("stripe", "#34B85A", "#5BD07D"),   # 緑のストライプ
 ]
-HOOK_THEME = ("dots", "#1E2550", "#2D3670")       # 冒頭・締めは紺
-OVERVIEW_THEME = ("check", "#2FA84F", "#45BD65")   # 今日のポイントは緑（すぐ後の AI のピンクと対になる色）
 
 
 # ---- 題材 --------------------------------------------------------------------
@@ -151,57 +154,74 @@ def candidates_from(shown: dict[str, list], articles_by_id: dict[str, Any], *,
 
 # ---- 台本 --------------------------------------------------------------------
 
-def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str = "",
-                        picks: tuple[int, int] = (12, 16)) -> str:
-    """台本を書かせる指示文。純粋関数。"""
-    low, high = picks
+#: 1日に作る本数の上限（トップ1本＋分野4本）。作成時間と見る時間の両方を抑える
+MAX_SHORTS = 5
+#: 分野の1本で読み上げる話題の上限。多いと60秒を超え、1件あたりの印象も薄れる
+MAX_ITEMS = 4
+
+
+def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str = "") -> str:
+    """その日の全部のショートの台本を、1回で書かせる指示文。純粋関数。"""
     lines = [
-        f"{date_str} の IT ニュース一覧（全{len(cands)}件）を、縦型ショート動画の「今日のニュース総まとめ」"
-        "にする台本を書いてください。語り手は VOICEVOX の「ずんだもん」です。",
+        f"{date_str} の IT ニュース一覧（全{len(cands)}件）を、縦型ショート動画 {MAX_SHORTS - 1}〜{MAX_SHORTS}本の"
+        "台本にしてください。語り手は VOICEVOX の「ずんだもん」です。",
         "",
-        "【目的】ニュースをじっくり読むのが苦手な人が、1〜3分で今日の世の中・AI・趣味の動きを"
-        "ざっと知れるようにする。テンポよく、でも事実は正確に。見た人の頭に残ることを一番にする。",
-        "【構成】hook（日付と件数）→ overview（今日のポイント3つ。最初に全体像をつかませる）"
-        "→ 分野ごとの紹介 → outro。",
-        "【全部を入れる】一覧の話題は**1件も落とさない**。分野（sections）ごとに、"
-        f"大事な話題を合計 {low}〜{high} 件だけ items で一言ずつ紹介し、残りは全部 more に"
-        "短い見出しで入れる（読み上げない。画面に流すだけ）。同じ出来事の重複は1つにまとめてよい。",
+        "【目的】ニュースをじっくり読むのが苦手な人が、今日の世の中・AI・趣味の動きをざっと知れる"
+        "ようにする。テンポよく、でも事実は正確に。見た人の頭に残ることを一番にする。",
+        "【本の分け方】",
+        "- top（1本、40秒前後）: その日一番驚く話題を1つだけ選ぶ。hook → overview（今日のポイント3つ。"
+        "最初に全体像をつかませる）→ beats（その話題の説明）の順。",
+        f"- sections（分野ごとに1本、45秒前後、{MAX_SHORTS - 2}〜{MAX_SHORTS - 1}分野）: 見る人に分かりやすい分野へ"
+        "まとめ直す（例: AI、セキュリティ、開発・クラウド、くらし・趣味）。大事な分野を先に。"
+        f"hook → items（大事な話題を3〜{MAX_ITEMS}件）。",
+        "【1件も落とさない】top と items に選ばなかった話題は、合う分野の more に story_id だけを"
+        "全部入れる（画面に見出しを流す）。top の話題は items にも more にも入れない。",
         "【選ぶ基準】影響を受ける人が多い／生活や仕事が変わる／大手の新製品・方針転換／"
-        "すぐ対応が要る脆弱性／PROFILE の読み手の趣味や仕事に関わる。宣伝・資料配布だけの記事は more へ。",
-        "【分野】一覧の分野をもとに、見る人に分かりやすい 4〜7 個の分野へまとめ直す"
-        "（例: AI、世の中・業界、セキュリティ、開発、クラウド、ガジェット・趣味）。大事な分野を先に。"
-        "分野の speech は「〇〇は△件なのだ。」のように件数を言う短い1文。",
+        "すぐ対応が要る脆弱性／PROFILE の読み手の趣味や仕事に関わる。宣伝・セール・資料配布だけの記事は more へ。",
+        "【hook】動画の最初の2秒。一番驚く話題を、1文（15〜30字）の問いか言い切りで言う。あいさつ・"
+        "日付・「ニュース総まとめ」は言わない。本文に無いことで煽らない。",
+        "【beats】3つ。1つめは何が起きたか、2つめは数字や具体的な中身、3つめは見る人にとって何が変わるか。"
+        "合計 120〜170字。hook の言い直しにしない。",
         "【items の speech】1〜2文、35〜60字。「何が起きたか」と「だから何が変わるか」を"
         "やさしい言葉で。専門用語は言い換える。",
         "【ずんだもん口調】語尾は「〜のだ」「〜なのだ」。ただし事実・数字・固有名詞は"
-        "渡した本文どおり。誇張しない。推測は書かない。",
-        "【長さ】全体の speech 合計は 700〜1100 字。",
+        "渡した本文どおり。誇張しない。推測は書かない。本文から分からないことには触れない。",
         "【読み上げ】speech は読み上げ用。英字の製品名・社名はカタカナ読みにし、語の間に「・」を"
         "入れない（例: Gemini Live→ジェミニライブ、GitHub→ギットハブ、AWS→エーダブリューエス）。"
         "caption は画面に出す字幕で、**speech と同じ文をそのまま**、英字の名前だけ元の表記に"
         "戻したもの（例: speech「ギットハブが新機能を出したのだ。」→ caption「GitHubが新機能を"
         "出したのだ。」）。見出しや体言止めにしない。文の数も同じにする。",
-        "【見出し】headline は画面の主役。12字以内、2つの塊に分けて「/」で区切る"
-        "（例: 「Gemini/話しながら聞く」）。emphasis は headline の中で一番大事な語"
-        "（数字や固有名詞）を1つ、headline と同じ表記で。",
-        "【知識】items ごとに、あとで読み返す知識メモも書く。topic は主題名（例: 「Gemini」"
+        "【keys】speech の1文につき1つ、その文の要点になる語（10字以内。数字や固有名詞。元の表記）。"
+        "文の数と同じ個数にする。headline と同じ語をくり返さない。",
+        "【見出し】headline は12字以内、2つの塊に分けて「/」で区切る（例: 「Gemini/話しながら聞く」）。"
+        "emphasis は headline の中で一番大事な語を1つ、headline と同じ表記で。",
+        "【number】その話題で一番効く数字を単位つきで（例: 「39件」「9倍」。7字以内）。本文か題名に"
+        "書いてある数字だけ。日付や版番号しか無ければ空文字。",
+        "【note】見出しに添える補足（18字以内。誰の発表か、対象は何かなど）。",
+        "【知識】top と items ごとに、あとで読み返す知識メモも書く。topic は主題名（例: 「Gemini」"
         "「PHPの脆弱性」）。TOPICS にある主題に当たるならその名前をそのまま使い、"
         "当たるものが無ければ製品名・技術名・会社名で新しく付ける（「なし」とは書かない）。facts は本文から"
         "分かる事実を1〜3個（数字・日付・名前を残す）。use は PROFILE の読み手の環境・仕事・趣味に"
         "取り入れられる点を1文（無ければ空文字）。",
         "",
         "次の JSON だけを返してください（前後に説明を書かない）。",
-        '{"hook": {"big": "ニュース総まとめ", "speech": "読み上げ", "caption": "字幕"},',
-        ' "overview": {"points": ["ポイント1（14字以内）", "ポイント2", "ポイント3"],',
-        '   "speech": "今日の大きな話題は3つなのだ。1つめ…。2つめ…。3つめ…。", "caption": "字幕"},',
-        ' "sections": [{"genre": "分野名（6字以内）", "speech": "AIは12件なのだ。", "caption": "字幕",',
-        '   "items": [{"story_id": "s_xxxxxx", "headline": "塊1/塊2", "emphasis": "大事な語",',
-        '             "speech": "読み上げ", "caption": "字幕",',
+        '{"top": {"story_id": "s_xxxxxx", "topic": "主題名", "facts": ["事実"], "use": "活かし方",',
+        '   "hook": {"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "speech": "読み上げ",'
+        ' "caption": "字幕", "keys": ["要点"]},',
+        '   "overview": {"points": ["ポイント1（14字以内）", "ポイント2", "ポイント3"],',
+        '     "speech": "今日のポイントは3つなのだ。1つめ…。2つめ…。3つめ…。", "caption": "字幕"},',
+        '   "beats": [{"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "note": "補足",'
+        ' "speech": "読み上げ", "caption": "字幕", "keys": ["要点"]}]},',
+        ' "sections": [{"genre": "分野名（8字以内）",',
+        '   "hook": {"headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "speech": "読み上げ",'
+        ' "caption": "字幕", "keys": ["要点"]},',
+        '   "items": [{"story_id": "s_xxxxxx", "headline": "塊1/塊2", "emphasis": "大事な語",'
+        ' "number": "", "note": "補足", "speech": "読み上げ", "caption": "字幕", "keys": ["要点"],',
         '             "topic": "主題名", "facts": ["事実"], "use": "活かし方"}],',
-        '   "more": ["残りの話題の短い見出し（14字以内）", "..."]}],',
-        ' "outro": {"big": "締めの大きな一言（8字以内）", "speech": "読み上げ", "caption": "字幕"}}',
+        '   "more": ["s_xxxxxx", "..."]}]}',
         "",
-        "overview の speech は「導入の1文」＋「ポイント1つにつき1文」の4文にする。",
+        "overview の points の1つめは top の話題にする。overview の speech は「導入の1文」＋"
+        "「ポイント1つにつき1文（20字以内）」の4文にする。",
         "",
     ]
     if profile.strip():
@@ -218,17 +238,6 @@ def build_script_prompt(cands: list[Candidate], *, date_str: str, profile: str =
     return "\n".join(lines)
 
 
-def _say(part: dict) -> dict:
-    part = dict(part or {})
-    part["speech"] = str(part.get("speech") or part.get("caption") or "").strip()
-    part["caption"] = str(part.get("caption") or part["speech"]).strip()
-    return part
-
-
-#: 紹介する話題の上限。多いと1本が長くなり、1件あたりの印象も薄れる
-MAX_ITEMS = 16
-
-
 def full_caption(speech: str, caption: str) -> str:
     """字幕が読み上げと同じ文になっていなければ、読み上げの文を字幕にする。純粋関数。
 
@@ -242,60 +251,156 @@ def full_caption(speech: str, caption: str) -> str:
     return caption
 
 
-def limit_items(sections: list[dict], limit: int = MAX_ITEMS) -> None:
-    """紹介が多すぎるとき、件数の多い分野の後ろから「ほかにも」へ移す（話題は落とさない）。"""
-    while sum(len(s["items"]) for s in sections) > limit:
-        sec = max(sections, key=lambda s: len(s["items"]))
-        sec["more"].insert(0, sec["items"].pop()["headline"].replace("/", " "))
+def _say(part: Any) -> dict:
+    """1場面分（読み上げ・字幕・要点の語）を整える。"""
+    part = dict(part) if isinstance(part, dict) else {}
+    part["speech"] = str(part.get("speech") or part.get("caption") or "").strip()
+    part["caption"] = full_caption(part["speech"], str(part.get("caption") or part["speech"]).strip())
+    keys = part.get("keys")
+    keys = [str(k or "").strip() for k in keys] if isinstance(keys, list) else []
+    # 文の数と合わないと、違う文に違う語が付く。その場面では出さない
+    part["keys"] = keys if len(keys) == len(split_sentences(part["speech"])) else []
+    for name in ("headline", "emphasis", "number", "note"):
+        part[name] = str(part.get(name) or "").strip()
+    return part
 
 
-def parse_script(raw: str, *, known_ids: set[str] | None = None) -> dict:
-    """Gemini の返した台本を検証して整える。崩れていたら ValueError。純粋関数。
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 
+
+def _numbers(text: str) -> set[str]:
+    import unicodedata
+    plain = unicodedata.normalize("NFKC", text or "")
+    return set(_NUMBER_RE.findall(re.sub(r"(?<=\d),(?=\d)", "", plain)))
+
+
+def grounded_number(number: str, cands: list[Candidate]) -> str:
+    """画面に大きく出す数字。渡した題名と本文に無い数字は出さない。純粋関数。"""
+    found = _numbers(number)
+    ok = any(found <= _numbers(" ".join([c.title, *c.article_titles, c.excerpt])) for c in cands)
+    return number if found and ok else ""
+
+
+def _entry(raw: dict, caption: str) -> dict:
+    """知識ノートへ積む分。"""
+    facts = raw.get("facts") if isinstance(raw.get("facts"), list) else []
+    return {"story_id": raw["story_id"], "topic": str(raw.get("topic") or ""),
+            "facts": [str(f).strip() for f in facts if str(f).strip()][:3],
+            "use": str(raw.get("use") or "").strip(), "caption": caption}
+
+
+def parse_script(raw: str, cands: list[Candidate]) -> dict:
+    """Gemini の返した台本を検証し、動画ごとの形 {"shorts": [...]} に整える。純粋関数。
+
+    崩れていたら ValueError。動画1本は {"kind", "genre", "parts", "entries", "more"}。
     - 一覧に無い story_id の項目は捨てる（作り話を出さない）
-    - 項目も「ほかにも」も無い分野は捨てる
-    - 今日のポイント（overview）は無くてもよい（その場合は出さない）
+    - 一覧の話題は、読み上げか「ほかにも」のどこかに必ず1回入れる。Gemini が落とした
+      話題は、同じ分類の話題が一番多い分野の「ほかにも」へ足す（本人の方針: 漏らさず受け取る）
     """
-    text = (raw or "").strip()
-    m = re.search(r"\{.*\}", text, re.S)
+    m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
     if not m:
         raise ValueError("台本の JSON が見つからない")
     data = json.loads(m.group(0))
-    if not data.get("sections"):
-        raise ValueError("台本に分野が無い")
-    sections = []
-    for sec in data["sections"]:
-        items = []
-        for item in sec.get("items") or []:
-            if not item.get("headline") or not (item.get("speech") or item.get("caption")):
-                continue
-            if known_ids is not None and item.get("story_id") not in known_ids:
-                continue
-            item = _say(item)
-            item["caption"] = full_caption(item["speech"], item["caption"])
-            item["facts"] = [str(f).strip() for f in item.get("facts") or [] if str(f).strip()][:3]
-            items.append(item)
-        more = [str(x).strip() for x in sec.get("more") or [] if str(x).strip()]
-        if not items and not more:
+    by_id = {c.story_id: c for c in cands}
+    used: set[str] = set()
+
+    def scene(kind: str, part: Any, sources: list[Candidate]) -> dict:
+        out = {"kind": kind, **_say(part)}
+        out["kind"] = kind
+        out["number"] = grounded_number(out["number"], sources)
+        return out
+
+    top = data.get("top") if isinstance(data.get("top"), dict) else {}
+    top_short = None
+    lead = by_id.get(str(top.get("story_id")))
+    if lead is not None:
+        beats = [b for b in (scene("item", b, [lead]) for b in top.get("beats") or [])
+                 if b["headline"] and b["speech"]][:MAX_ITEMS]
+        hook = scene("hook", top.get("hook"), [lead])
+        if beats and hook["headline"] and hook["speech"]:
+            used.add(lead.story_id)
+            parts = [hook]
+            overview = _say(top.get("overview"))
+            points = [str(p).strip() for p in overview.get("points") or [] if str(p).strip()][:3]
+            if points and overview["speech"]:
+                parts.append({**overview, "kind": "overview", "points": points})
+            top_short = {"kind": "top", "genre": "今日のトップ", "parts": parts + beats,
+                         "entries": [_entry(top, beats[0]["caption"])], "more": []}
+
+    sections: list[dict] = []
+    for sec in data.get("sections") or []:
+        if not isinstance(sec, dict):
             continue
-        sec = _say(sec)
-        sec.update(genre=str(sec.get("genre") or "ニュース"), items=items, more=more)
-        sections.append(sec)
-    limit_items(sections)
-    if not any(s["items"] for s in sections):
+        items, entries = [], []
+        for item in sec.get("items") or []:
+            sid = str(item.get("story_id")) if isinstance(item, dict) else ""
+            if sid not in by_id or sid in used or len(items) >= MAX_ITEMS:
+                continue                        # 一覧にある話題なら、下で「ほかにも」へ入る
+            part = scene("item", item, [by_id[sid]])
+            if not part["headline"] or not part["speech"]:
+                continue
+            used.add(sid)
+            items.append(part)
+            entries.append(_entry(item, part["caption"]))
+        if not items:
+            continue                            # 読み上げる話題が無い分野は動画にしない
+        hook = scene("hook", sec.get("hook"), [by_id[e["story_id"]] for e in entries])
+        if not hook["headline"] or not hook["speech"]:
+            first = items[0]
+            hook = {**first, "kind": "hook", "keys": [],
+                    "speech": split_sentences(first["speech"])[0],
+                    "caption": split_sentences(first["caption"])[0]}
+        wants = [str(x.get("story_id") if isinstance(x, dict) else x)
+                 for group in ("items", "more") for x in sec.get(group) or []]
+        sections.append({"kind": "genre", "genre": str(sec.get("genre") or "ニュース").strip(),
+                         "parts": [hook] + items, "entries": entries, "more": [],
+                         "_wants": wants})
+    if not sections:
         raise ValueError("台本に話題が無い")
-    overview = data.get("overview") or {}
-    points = [str(p).strip() for p in overview.get("points") or [] if str(p).strip()][:3]
-    out = {"hook": _say(data.get("hook") or {"big": "ニュース総まとめ"}),
-           "sections": sections,
-           "outro": _say(data.get("outro") or {"big": "以上なのだ"})}
-    if points and (overview.get("speech") or overview.get("caption")):
-        out["overview"] = {**_say(overview), "points": points}
-    return out
+
+    # 本数が多すぎたら、後ろの分野をたたむ。話題は下で残りの分野の「ほかにも」へ入る
+    room = MAX_SHORTS - (1 if top_short else 0)
+    for sec in sections[room:]:
+        used -= {e["story_id"] for e in sec["entries"]}
+    sections = sections[:room]
+
+    for sec in sections:
+        for sid in sec.pop("_wants"):
+            if sid in by_id and sid not in used:
+                used.add(sid)
+                sec["more"].append(sid)
+
+    def affinity(sec: dict, category: str) -> int:
+        ids = [e["story_id"] for e in sec["entries"]] + sec["more"]
+        return sum(by_id[i].category == category for i in ids)
+
+    for cand in cands:
+        if cand.story_id not in used:
+            used.add(cand.story_id)
+            best = max(reversed(sections), key=lambda s: affinity(s, cand.category))
+            best["more"].append(cand.story_id)
+    for sec in sections:
+        sec["more"] = [{"story_id": i, "title": by_id[i].title} for i in sec["more"]]
+
+    shorts = ([top_short] if top_short else []) + sections
+    for i, item in enumerate(shorts):
+        if i + 1 < len(shorts):
+            genre = shorts[i + 1]["genre"]
+            say, head, emphasis = f"次は、{genre}なのだ。", f"次は/{genre}", genre
+        else:
+            say, head, emphasis = "今日のニュースは以上なのだ。", "また/明日なのだ", "明日"
+        item["parts"].append({**_say({"headline": head, "emphasis": emphasis, "speech": say}),
+                              "kind": "next"})
+    return {"shorts": shorts}
+
+
+def story_ids(script: dict) -> list[str]:
+    """台本に入っている話題。読み上げと「ほかにも」の両方。純粋関数。"""
+    return [x["story_id"] for s in script["shorts"] for x in s["entries"] + s["more"]]
 
 
 def count_stories(script: dict) -> int:
-    return sum(len(s["items"]) + len(s["more"]) for s in script["sections"])
+    return len(story_ids(script))
 
 
 def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "",
@@ -303,8 +408,7 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
     prompt = build_script_prompt(cands, date_str=date_str, profile=profile)
     if topics:
         prompt += "\n\n--- TOPICS（既にある主題名） ---\n" + "、".join(topics)
-    return parse_script(llm.complete(prompt, "short"),
-                        known_ids={c.story_id for c in cands})
+    return parse_script(llm.complete(prompt, "short"), cands)
 
 
 # ---- 声 ----------------------------------------------------------------------
@@ -406,69 +510,64 @@ def make_voice(config) -> Any:
 
 # ---- 場面と時刻 --------------------------------------------------------------
 
+#: 声と声の間（秒）。続きの文は詰め、話題が変わるところだけ少し空ける。一律だと
+#: 区切りが分からず、長すぎると「謎の間」になる（試作2、本人の指摘）
+GAP_SENTENCE = 0.1
+GAP_TOPIC = 0.32
+TAIL = 0.5
+
+
 @dataclass
 class Cue:
-    """字幕1つ分。start / end は秒。"""
+    """字幕1つ分。start / end は秒。key は上の段に大きく出す要点の語。"""
     text: str
     start: float
     end: float
+    key: str = ""
 
 
 @dataclass
 class Beat:
-    """画面の1場面。kind: hook | overview | genre | item | outro"""
+    """画面の1場面。kind: hook | overview | item | next"""
     kind: str
     start: float
     end: float
     data: dict
-    section: int = -1        # 分野の番号（0始まり）。hook / overview / outro は -1
-    index: int = 0           # 分野の中の項目の番号（1始まり）
+    index: int = 0           # 話題の番号（1始まり）。item 以外は 0
     marks: list[float] = field(default_factory=list)   # 文ごとの読み始め（場面の頭からの秒）
 
 
-def build_timeline(script: dict, voice, work: Path, *, gap: float = 0.12,
-                   lead: float = 0.1, tail: float = 1.0
+def build_timeline(short: dict, voice, work: Path
                    ) -> tuple[list[Beat], list[Cue], list[tuple[Path, float]], float]:
-    """台本を文ごとに読み上げ、場面と字幕の時刻を決める。
-
-    声の無い時間を作らない（試作2で「ほかにも」を流す 3〜5 秒が無音になり、
-    「謎の間」と言われた）。「ほかにも」は分野の間ずっと上の帯に流す。
-    """
+    """動画1本の台本を文ごとに読み上げ、場面と字幕の時刻を決める。"""
     beats: list[Beat] = []
     cues: list[Cue] = []
     clips: list[tuple[Path, float]] = []
     t = 0.0
-    parts: list[tuple[str, dict, int, int]] = [("hook", script["hook"], -1, 0)]
-    if script.get("overview"):
-        parts.append(("overview", script["overview"], -1, 0))
-    for si, sec in enumerate(script["sections"]):
-        parts.append(("genre", sec, si, 0))
-        parts += [("item", item, si, i) for i, item in enumerate(sec["items"], start=1)]
-    parts.append(("outro", script["outro"], -1, 0))
-
-    n = 0
-    for kind, part, si, index in parts:
+    n = index = 0
+    for pos, part in enumerate(short["parts"]):
         start = t
-        t += lead
         marks: list[float] = []
-        spoken = split_sentences(part.get("speech") or "")
-        shown = split_sentences(part.get("caption") or "")
+        spoken = split_sentences(part["speech"])
+        shown = split_sentences(part["caption"])
         if len(shown) != len(spoken):
-            shown = [part.get("caption") or ""] + [""] * (len(spoken) - 1)
-        for say, show in zip(spoken, shown):
+            shown = spoken
+        keys = part.get("keys") or [""] * len(spoken)
+        for i, (say, show, key) in enumerate(zip(spoken, shown, keys)):
+            if i:
+                t += GAP_SENTENCE
             n += 1
             path = work / f"v{n:03d}.wav"
             secs = voice.synth(say, path)
             clips.append((path, t))
             marks.append(t - start)
-            if show:
-                cues.append(Cue(show, t, t + secs))
-            elif cues:
-                cues[-1].end = t + secs
-            t += secs + gap
-        if kind == "outro":
-            t += tail
-        beats.append(Beat(kind, start, t, part, si, index, marks))
+            cues.append(Cue(show, t, t + secs, key))
+            t += secs
+        t += TAIL if pos == len(short["parts"]) - 1 else GAP_TOPIC
+        if part["kind"] == "item":
+            index += 1
+        beats.append(Beat(part["kind"], start, t, part,
+                          index if part["kind"] == "item" else 0, marks))
     return beats, cues, clips, t
 
 
@@ -476,6 +575,14 @@ def build_timeline(script: dict, voice, work: Path, *, gap: float = 0.12,
 
 def _esc(text: Any) -> str:
     return html_lib.escape(str(text or ""))
+
+
+def caption_html(text: str) -> str:
+    """字幕の HTML。小さい「っ」や「ー」の前で改行させない（試作「は／っきり」）。純粋関数。
+
+    Chrome の文節での折り返しは、まれに語の途中で切る。改行を禁じる見えない文字を挟む。
+    """
+    return re.sub(r"(?=[っゃゅょぁぃぅぇぉッャュョァィゥェォー])", "\u2060", _esc(text))
 
 
 def text_width(text: str) -> float:
@@ -493,8 +600,9 @@ def fit_size(text: str, *, width: float = 960, largest: int = 140, smallest: int
     return int(max(smallest, min(largest, width / w)))
 
 
-def _pop_words(text: str, emphasis: str, k0: float, step: float = 0.16) -> str:
-    """見出しを塊ごとに弾ませる。「/」が塊の切れ目。大事な語は黄色で大きく。純粋関数。"""
+def _pop_words(text: str, emphasis: str, k0: float, step: float = 0.16, *,
+               width: float = 960, largest: int = 140) -> str:
+    """見出しを塊ごとに弾ませる。「/」が塊の切れ目。大事な語は色を変えて大きく。純粋関数。"""
     out = []
     chunks = [c for c in (text or "").split("/") if c.strip()] or [text or ""]
     for j, chunk in enumerate(chunks):
@@ -502,121 +610,125 @@ def _pop_words(text: str, emphasis: str, k0: float, step: float = 0.16) -> str:
         inner = _esc(chunk)
         if emphasis and emphasis in chunk:
             inner = inner.replace(_esc(emphasis), f'<em>{_esc(emphasis)}</em>', 1)
-        size = fit_size(chunk, emphasis=emphasis)
+        size = fit_size(chunk, emphasis=emphasis, width=width, largest=largest, smallest=44)
         out.append(f'<span class="pop" style="--k:{k0 + step * j:.2f}s;font-size:{size}px">{inner}</span>')
     return "".join(out)          # 塊は縦に並ぶ（h1 が縦の flex）
 
 
+def _pop_line(cls: str, text: str, k: float, *, width: float, largest: int, smallest: int) -> str:
+    """1行を弾ませて出す。空なら何も出さない。純粋関数。"""
+    if not text:
+        return ""
+    size = fit_size(text, width=width, largest=largest, smallest=smallest)
+    return f'<div class="{cls} pop" style="--k:{k:.2f}s;font-size:{size}px">{_esc(text)}</div>'
+
+
 def ticker_slots(titles: list[str], start: float, end: float, *,
-                 min_each: float = 1.6) -> list[tuple[str, float, float]]:
-    """「ほかにも」の見出しを、分野の間に1つずつ（多ければ2つずつ）出す時刻。純粋関数。"""
+                 min_each: float = 1.6) -> list[tuple[list[str], float, float]]:
+    """「ほかにも」の見出しを、動画の間に1つずつ（多ければ重ねて）出す時刻。純粋関数。"""
     if not titles or end <= start:
         return []
     span = end - start
     per = max(1, math.ceil(len(titles) * min_each / span))
     groups = [titles[i:i + per] for i in range(0, len(titles), per)]
     each = span / len(groups)
-    return [(" ／ ".join(g), start + i * each, start + (i + 1) * each)
-            for i, g in enumerate(groups)]
+    return [(g, start + i * each, start + (i + 1) * each) for i, g in enumerate(groups)]
 
 
 def _theme_css(theme: tuple[str, str, str]) -> str:
     return f"--bg:{theme[1]};--ink:{theme[2]}"
 
 
-def build_html(script: dict, beats: list[Beat], cues: list[Cue], *,
-               date_label: str, total: float, credit: str = CREDIT) -> str:
+def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: str,
+               total: float, number: int = 1, count: int = 1, credit: str = CREDIT) -> str:
     """動画1本分の HTML。時刻は CSS アニメーションの遅れ（delay）で表す。純粋関数。
 
     撮影側はアニメーションを止め、1コマごとに currentTime を進めて撮る。
+    `number` / `count` は、その日の何本目か。
     """
-    sections = script["sections"]
-    n_total = count_stories(script)
     layers: list[str] = []
     blocks: list[str] = []
-    tickers: list[str] = []
+    n_items = sum(b.kind == "item" for b in beats)
 
-    # 背景は場面のまとまりごとに1枚（冒頭・今日のポイント・各分野・締め）
-    def group(b: Beat) -> tuple[str, int]:
-        if b.kind in ("genre", "item"):
-            return ("sec", b.section)
-        return (b.kind, -1)
-
-    spans: list[tuple[tuple[str, int], float, float]] = []
-    for b in beats:
-        key = group(b)
-        if spans and spans[-1][0] == key:
-            spans[-1] = (key, spans[-1][1], b.end)
-        else:
-            spans.append((key, b.start, b.end))
-    for (kind, si), s, e in spans:
-        theme = (THEMES[si % len(THEMES)] if kind == "sec"
-                 else OVERVIEW_THEME if kind == "overview" else HOOK_THEME)
-        layers.append(
-            f'<div class="bg {theme[0]}" style="--s:{s:.3f}s;--d:{e - s:.3f}s;{_theme_css(theme)}"></div>')
-        if kind == "sec":
-            for text, a, z in ticker_slots(sections[si]["more"], s + 0.6, e):
-                tickers.append(f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s">'
-                               f'<b>ほかにも</b>{_esc(text)}</div>')
-
-    for b in beats:
+    for i, b in enumerate(beats):
         style = f"--s:{b.start:.3f}s;--d:{b.end - b.start:.3f}s"
         d = b.data
-        if b.kind == "hook":
-            blocks.append(f"""
-<section class="scene hook" style="{style}">
-  <div class="date pop" style="--k:0.05s">{_esc(date_label)}</div>
-  <div class="big pop" style="--k:0.2s">{_esc(d.get('big') or 'ニュース総まとめ')}</div>
-  <div class="count pop" style="--k:0.4s">全<em>{n_total}</em>件をざっくり</div>
-</section>""")
-        elif b.kind == "overview":
-            # ポイントは、それを読み上げる文の頭で出す（1文目は導入）
-            marks = b.marks[1:] + [0.0] * 3
+        # 話題が変わるたびに背景をがらりと変える。動画ごとに始まりの色もずらす
+        theme = THEMES[(number * 3 + i) % len(THEMES)]
+        layers.append(f'<div class="bg {theme[0]}" style="{style};{_theme_css(theme)}"></div>')
+        num = d.get("number") or ""
+        if b.kind == "overview":
+            marks = b.marks[1:] + [0.0] * 3      # ポイントは、それを読む文の頭で出す（1文目は導入）
             cards = "".join(
-                f'<li class="pop" style="--k:{max(0.2, marks[i]):.2f}s"><i>{i + 1}</i>{_esc(p)}</li>'
-                for i, p in enumerate(d["points"]))
+                f'<li class="pop" style="--k:{max(0.2, marks[j]):.2f}s;'
+                f'font-size:{fit_size(p, width=720, largest=66, smallest=36)}px">'
+                f'<i>{j + 1}</i>{_esc(p)}</li>'
+                for j, p in enumerate(d["points"]))
             blocks.append(f"""
 <section class="scene overview" style="{style}">
   <div class="otitle pop" style="--k:0.05s">今日のポイント</div>
   <ol class="cards">{cards}</ol>
 </section>""")
-        elif b.kind == "genre":
-            n = len(d["items"]) + len(d["more"])
-            blocks.append(f"""
-<section class="scene genre" style="{style}">
-  <div class="no pop" style="--k:0.0s">{b.section + 1}<small>/{len(sections)}</small></div>
-  <div class="gname pop" style="--k:0.1s;font-size:{fit_size(d['genre'], largest=170)}px">{_esc(d['genre'])}</div>
-  <div class="gcount pop" style="--k:0.25s"><em>{n}</em>件</div>
-</section>""")
         elif b.kind == "item":
-            n_items = len(sections[b.section]["items"])
+            # 見出し → 数字 → 補足の順に足していく（同じ画面のまま止めない）
+            later = b.marks[1] if len(b.marks) > 1 else 1.2
             blocks.append(f"""
 <section class="scene item" style="{style}">
-  <div class="topbar pop" style="--k:0.0s"><span class="chip">{_esc(sections[b.section]['genre'])}</span><span class="idx">{b.index}/{n_items}</span></div>
-  <h1>{_pop_words(d.get('headline', ''), d.get('emphasis', ''), 0.06)}</h1>
+  <div class="idx pop" style="--k:0.0s">{b.index}<small>/{n_items}</small></div>
+  <div class="card">{_pop_line("num", num, 0.5, width=760, largest=190, smallest=100)}
+    <h1>{_pop_words(d["headline"], d["emphasis"], 0.04, width=800, largest=96 if num else 136)}</h1>
+    {_pop_line("note", d.get("note") or "", later, width=780, largest=50, smallest=32)}</div>
 </section>""")
         else:
             blocks.append(f"""
-<section class="scene outro" style="{style}">
-  <div class="big pop" style="--k:0.05s">{_esc(d.get('big') or '以上なのだ')}</div>
-  <div class="hint pop" style="--k:0.4s">また明日なのだ</div>
+<section class="scene {b.kind}" style="{style}">
+  {_pop_line("num", num, 0.0, width=740, largest=230, smallest=110)}
+  <h1>{_pop_words(d["headline"], d["emphasis"], 0.0, 0.14, width=940, largest=180)}</h1>
 </section>""")
 
-    caps = "".join(
-        f'<div class="cap" style="--s:{c.start:.3f}s;--d:{c.end - c.start + 0.12:.3f}s">{_esc(c.text)}</div>'
-        for c in cues)
+    tickers = "".join(
+        f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s"><b>ほかにも</b><div>'
+        + "".join(f'<p style="font-size:{fit_size(t, width=730, largest=38, smallest=22)}px">{_esc(t)}</p>'
+                  for t in group) + "</div></div>"
+        for group, a, z in ticker_slots([m["title"] for m in short["more"]], 0.0, total))
+    caps = []
+    for i, c in enumerate(cues):
+        # 次の字幕まで出したままにする（字幕の無い一瞬を作らない）
+        end = cues[i + 1].start if i + 1 < len(cues) else total
+        style = f"--s:{c.start:.3f}s;--d:{end - c.start:.3f}s"
+        caps.append(f'<div class="cap" style="{style}">{caption_html(c.text)}</div>')
+        if c.key:
+            caps.append(f'<div class="key" style="{style}">'
+                        + _pop_line("word", c.key, 0.12, width=860, largest=92, smallest=48) + "</div>")
     css = (Path(__file__).resolve().parent.parent / "templates" / "short.css").read_text(encoding="utf-8")
     return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <style>{css}</style></head><body>
 <div class="frame">
   {''.join(layers)}
+  <div class="topbar"><span class="chip">{_esc(short["genre"])}</span><span class="chip sub">{_esc(date_label)} ・ {number}/{count}本目</span></div>
   {''.join(blocks)}
-  <div class="ticker">{''.join(tickers)}</div>
-  <div class="speaker"><i></i>ずんだもん</div>
-  <div class="captions">{caps}</div>
+  <div class="ticker">{tickers}</div>
+  <div class="captions">{''.join(caps)}</div>
   <div class="credit">{_esc(credit)}</div>
   <div class="progress"><i style="--d:{total:.3f}s"></i></div>
 </div></body></html>"""
+
+
+def take_frame(page, *, tries: int = 5, wait: float = 0.3) -> bytes:
+    """1コマ撮る。撮影はまれに失敗する（2026-12-19、2本同時の試作で約6千コマに1回）。
+
+    1コマのために数分の撮影を最初からやり直さないよう、そのコマだけ撮り直す。
+    """
+    import time
+    for left in range(tries - 1, -1, -1):
+        try:
+            return page.screenshot(type="jpeg", quality=90)
+        except Exception as e:  # noqa: BLE001 - 最後の1回はそのまま投げる
+            if not left:
+                raise
+            print(f"[撮り直し] 動画の1コマ: {str(e).splitlines()[0][:120]}", file=sys.stderr, flush=True)
+            time.sleep(wait)
+    raise AssertionError("ここには来ない")
 
 
 def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
@@ -648,7 +760,7 @@ def capture_video(html: str, total: float, audio: Path, out: Path, work: Path,
                     ms = i * 1000.0 / fps
                     page.evaluate(
                         "ms => document.getAnimations().forEach(a => a.currentTime = ms)", ms)
-                    proc.stdin.write(page.screenshot(type="jpeg", quality=90))
+                    proc.stdin.write(take_frame(page))
             finally:
                 browser.close()
     finally:
@@ -677,14 +789,16 @@ def mix_audio(clips: list[tuple[Path, float]], total: float, out: Path) -> Path:
     return out
 
 
-def make_video(script: dict, voice, out: Path, *, date_str: str) -> Path:
+def make_video(short: dict, voice, out: Path, *, date_str: str,
+               number: int = 1, count: int = 1) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="morning-short-"))
     try:
-        beats, cues, clips, total = build_timeline(script, voice, work)
+        beats, cues, clips, total = build_timeline(short, voice, work)
         audio = mix_audio(clips, total, work / "voice.wav")
         y, m, d = date_str.split("-")
-        html = build_html(script, beats, cues, total=total, date_label=f"{int(m)}/{int(d)}")
+        html = build_html(short, beats, cues, total=total, date_label=f"{int(m)}/{int(d)}",
+                          number=number, count=count)
         return capture_video(html, total, audio, out, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -698,18 +812,16 @@ def knowledge_entries(script: dict, cands: list[Candidate], *, date_str: str) ->
 
     by_id = {c.story_id: c for c in cands}
     out = []
-    for sec in script["sections"]:
-        for item in sec["items"]:
-            cand = by_id.get(item.get("story_id"))
-            facts = list(item.get("facts") or [])
-            if cand is None or not facts:
-                continue
-            topic = knowledge.clean_topic(str(item.get("topic") or "")) or knowledge.UNSORTED
-            out.append(knowledge.Entry(
-                story_id=cand.story_id, date=date_str, category=cand.code or "misc",
-                topic=topic, headline=str(item.get("caption") or cand.title),
-                facts=facts, use=str(item.get("use") or "").strip(),
-                sources=list(cand.urls), notes=list(cand.note_paths)))
+    for item in (e for s in script["shorts"] for e in s["entries"]):
+        cand = by_id.get(item["story_id"])
+        if cand is None or not item["facts"]:
+            continue
+        out.append(knowledge.Entry(
+            story_id=cand.story_id, date=date_str, category=cand.code or "misc",
+            topic=knowledge.clean_topic(item["topic"]) or knowledge.UNSORTED,
+            headline=item["caption"] or cand.title,
+            facts=list(item["facts"]), use=item["use"],
+            sources=list(cand.urls), notes=list(cand.note_paths)))
     return out
 
 
@@ -719,6 +831,43 @@ def post_text(date_str: str) -> str:
     """投稿の本文。日付だけで決まる（同じ日の二重投稿を本文で見分けるため）。"""
     y, m, d = date_str.split("-")
     return f":clapper: {int(m)}/{int(d)} のニュース総まとめ\n音声: {CREDIT}"
+
+
+def _link(title: str, cand: Candidate | None) -> str:
+    safe = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    url = cand.urls[0] if cand and cand.urls else ""
+    if not url.startswith(("http://", "https://")) or re.search(r"[|<>\s]", url):
+        return safe
+    return f"<{url.replace('&', '&amp;')}|{safe.replace('|', '｜')}>"
+
+
+def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800
+                  ) -> list[tuple[str, list[dict]]]:
+    """動画ごとの話題と元記事のリンク（スレッドへ出す）。(本文, blocks) の列。純粋関数。
+
+    投稿の本文には入れない。本文は二重投稿の見分けに使うので日付だけで決め、
+    90件分のリンクは長すぎて途中で切れるおそれがある。
+    """
+    by_id = {c.story_id: c for c in cands}
+    out = []
+    count = len(script["shorts"])
+    for i, short in enumerate(script["shorts"], start=1):
+        title = f"{i}/{count}本目 {short['genre']}"
+        rows = [f"*{title}*"]
+        for e in short["entries"]:
+            cand = by_id.get(e["story_id"])
+            rows.append("• " + _link(cand.title if cand else e["caption"], cand))
+        if short["more"]:
+            rows.append("*ほかにも*")
+            rows += ["• " + _link(m["title"], by_id.get(m["story_id"])) for m in short["more"]]
+        chunks = [""]
+        for row in rows:
+            if chunks[-1] and len(chunks[-1]) + len(row) + 1 > limit:
+                chunks.append("")
+            chunks[-1] += ("\n" if chunks[-1] else "") + row
+        out.append((title, [{"type": "section", "text": {"type": "mrkdwn", "text": c}}
+                            for c in chunks]))
+    return out
 
 
 def enabled(config) -> bool:
@@ -741,13 +890,27 @@ def keep_script(root: Path, date_str: str, script: dict) -> None:
         pass        # 記録が残らなくても動画は出す
 
 
+def load_kept(text: str, *, date_str: str | None = None) -> tuple[str, dict]:
+    """`keep_script` の記録を (日付, 台本) に戻す。日付が食い違えば ValueError。純粋関数。"""
+    kept = json.loads(text)
+    script = json.loads(kept["script"])
+    if date_str and kept["date"] != date_str:
+        raise ValueError(f"台本は {kept['date']} の分で、{date_str} の動画には使えません")
+    if not script.get("shorts"):
+        raise ValueError("前の形の台本です。作り直してください")
+    return kept["date"], script
+
+
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
               labels: dict[str, str]) -> list[dict]:
-    """朝の処理の最後に、動画を作って一覧のチャンネルへ出す。知識ノートも積む。
+    """朝の処理の最後に、動画を作って一覧のチャンネルへ1通で出す。知識ノートも積む。
 
-    出せたら投稿の結果（ts 付き）を1つ入れたリストを返す。作れなければ空リスト
-    （呼び出し側が従来の一覧を出す）。
+    出せたら投稿の結果（ts 付き）を1つ入れたリストを返す。1本も作れなければ空リスト
+    （呼び出し側が従来の一覧を出す）。一部だけ作れなかった日は、作れた分を出す。
+    全部の話題は元記事のリンク付きでスレッドに並べるので、動画が欠けても見出しは届く。
     """
+    import time
+
     from . import knowledge
     from . import slack as slack_io
     from .write import reader_profile
@@ -775,29 +938,68 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 台本を書けませんでした")
     if script is None:
         return []
-    out = Path(tempfile.mkdtemp(prefix="morning-short-out-")) / f"news-{run.date_str}.mp4"
-
-    def render() -> Path:
-        maker = getattr(run.clients, "video", None)    # 試験用の差し替え（モック）
-        if maker is not None:
-            return maker.make(script, out, date_str=run.date_str)
+    maker = getattr(run.clients, "video", None)        # 試験用の差し替え（モック）
+    if maker is None:
         keep_script(config.root, run.date_str, script)     # 本番だけ（モックは本物の state に触らない）
+    out_dir = Path(tempfile.mkdtemp(prefix="morning-short-out-"))
+    shorts = script["shorts"]
+    count = len(shorts)
+
+    def prepare_voice():
         voice = make_voice(config)
         if hasattr(voice, "wait_ready"):
             voice.wait_ready()
-        return make_video(script, voice, out, date_str=run.date_str)
+        return voice
 
-    video = run.guarded(render, target="動画の作成", impact="今日は動画の代わりに一覧を出します",
-                        default=None, status="動画: 作れませんでした")
-    if video is None:
+    voice = None
+    if maker is None:
+        voice = run.guarded(prepare_voice, target="VOICEVOX（動画の声）",
+                            impact="今日は動画の代わりに一覧を出します",
+                            default=None, status="動画: 声を用意できませんでした")
+        if voice is None:
+            return []
+
+    def render(number: int, short: dict) -> Path:
+        out = out_dir / f"news-{run.date_str}-{number}.mp4"
+        if maker is not None:
+            return maker.make(short, out, date_str=run.date_str)
+        return make_video(short, voice, out, date_str=run.date_str, number=number, count=count)
+
+    # 朝の処理の時間切れ（40分）で全部を失わないよう、この時間を過ぎたら次の本は作らない
+    deadline = time.monotonic() + 60 * float(config.get("short.budget_minutes", 22))
+
+    def produce(job: tuple[int, dict]) -> Path | None:
+        number, short = job
+        if time.monotonic() > deadline:
+            run.note_status(f"動画: 時間が足りず {number}本目は作りませんでした")
+            return None
+        return run.guarded(lambda: render(number, short),
+                           target=f"動画の作成（{number}/{count}本目）",
+                           impact="この動画は出ません。見出しはスレッドに出します",
+                           default=None, status=f"動画: {number}本目を作れませんでした")
+
+    # 1コマずつの撮影は長さの約5倍かかる。CPU が空くので同時に作る（順番は保つ）
+    workers = 1 if maker is not None else max(1, int(config.get("short.workers", 2)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        videos = [v for v in pool.map(produce, enumerate(shorts, start=1)) if v is not None]
+    if not videos:
         return []
     posted = run.guarded(
-        slack_io.idempotent(run, text, lambda: run.clients.slack.upload_files([str(video)], text)),
+        slack_io.idempotent(run, text, lambda: run.clients.slack.upload_files(
+            [str(v) for v in videos], text)),
         target="Slack（動画の投稿）", impact="今日は動画の代わりに一覧を出します",
         default=None, status="動画: 投稿できませんでした")
     if not posted:
         return []
-    run.note_status(f"動画: {count_stories(script)}件をまとめて投稿しました")
+    run.note_status(f"動画: {count_stories(script)}件を{len(videos)}本にまとめて投稿しました")
+    if posted.get("ts"):            # ts が無いとスレッドではなくチャンネルに出てしまう
+        for title, blocks in list_messages(script, cands):
+            run.guarded(lambda b=blocks, t=title: run.clients.slack.reply_in_thread(
+                            posted["ts"], b, t),
+                        target="Slack（見出しの一覧）", impact="動画のスレッドに見出しが並びません",
+                        default=None, status="動画: 見出しの一覧を出せませんでした")
+    else:
+        run.note_status("動画: 投稿の場所が分からず、見出しの一覧を出せませんでした")
     if knowledge.enabled(config):
         knowledge.save(run, state, knowledge_entries(script, cands, date_str=run.date_str),
                        run.date_str)
@@ -805,7 +1007,7 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
 
 
 def main(argv: list[str] | None = None) -> int:
-    """PC での試作。台本 JSON を渡すと Gemini を呼ばない。投稿はしない。"""
+    """PC での試作。残した台本（state/short.json の形）を渡すと Gemini を呼ばない。投稿はしない。"""
     import argparse
     from datetime import datetime
 
@@ -815,18 +1017,17 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -m src.short")
     parser.add_argument("--date", default=None)
-    parser.add_argument("--script", default=None, help="台本の JSON（渡すと Gemini を呼ばない）")
-    parser.add_argument("--out", default=None)
+    parser.add_argument("--script", default=None, help="残した台本（渡すと Gemini を呼ばない）")
+    parser.add_argument("--out", default=None, help="動画を置くフォルダ")
+    parser.add_argument("--only", type=int, default=0, help="この番号の動画だけ作る")
     args = parser.parse_args(argv)
 
     cfg = load_config()
-    date_str = args.date or datetime.now().strftime("%Y-%m-%d")
-    out = Path(args.out or cfg.root / "out" / "short" / f"news-{date_str}.mp4")
     if args.script:
-        raw = Path(args.script).read_text(encoding="utf-8")
-        kept = json.loads(raw) if raw.lstrip().startswith("{") else {}
-        script = parse_script(kept["script"] if isinstance(kept.get("script"), str) else raw)
+        date_str, script = load_kept(Path(args.script).read_text(encoding="utf-8"),
+                                     date_str=args.date)
     else:
+        date_str = args.date or datetime.now().strftime("%Y-%m-%d")
         clients = build(mock=False, slack_channel=cfg.get("slack.channel"), models=cfg.get("models"))
         cands = load_candidates(clients.notes, date_str)
         if not cands:
@@ -834,8 +1035,13 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         script = write_script(clients.llms["gemini"], cands, date_str=date_str,
                               profile=reader_profile(cfg))
-    video = make_video(script, make_voice(cfg), out, date_str=date_str)
-    print(f"動画: {video}")
+    out = Path(args.out or cfg.root / "out" / "short")
+    for number, short in enumerate(script["shorts"], start=1):
+        if args.only and number != args.only:
+            continue
+        video = make_video(short, make_voice(cfg), out / f"news-{date_str}-{number}.mp4",
+                           date_str=date_str, number=number, count=len(script["shorts"]))
+        print(f"動画: {video}")
     return 0
 
 

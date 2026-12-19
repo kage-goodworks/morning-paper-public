@@ -42,34 +42,83 @@ def test_記事ノートの本文の冒頭を取る():
     assert short.note_excerpt(text) == "本文の一文目。 二文目。"
 
 
-def _script(**over):
-    data = {"hook": {"big": "今日のニュース", "speech": "始めるのだ。"},
-            "overview": {"points": ["点1", "点2", "点3"],
-                         "speech": "今日のポイントなのだ。1つめ。2つめ。3つめ。"},
-            "sections": [
-                {"genre": "AI", "speech": "まずはAIなのだ。",
-                 "items": [{"story_id": "s_cbd00d", "headline": "Gemini/話しながら聞く",
-                            "emphasis": "Gemini", "speech": "一文目なのだ。二文目なのだ。",
-                            "caption": "一文目。二文目。",
-                            "topic": "Gemini", "facts": ["事実A", ""], "use": "使い道"}],
-                 "more": ["ほかの話題A", "ほかの話題B"]},
-                {"genre": "空", "items": [], "more": []}],
-            "outro": {"big": "以上なのだ", "speech": "おわりなのだ。"}}
+def _cand(sid, title="話題", category="AI", excerpt="", **kw):
+    return short.Candidate(story_id=sid, title=title, category=category, excerpt=excerpt, **kw)
+
+
+def _part(**over):
+    return {"headline": "Gemini/話しながら聞く", "emphasis": "Gemini", "speech": "一文目なのだ。二文目なのだ。",
+            "caption": "一文目。二文目。", "keys": ["要点1", "要点2"], **over}
+
+
+def _item(sid, **over):
+    return {"story_id": sid, "topic": "Gemini", "facts": ["事実A", ""], "use": "使い道", **_part(**over)}
+
+
+def _data(sections=None, **over):
+    data = {"top": {"story_id": "s_top", "topic": "トップ", "facts": ["事実T"], "use": "",
+                    "hook": _part(speech="驚きなのだ。", caption="驚きなのだ。", keys=["驚き"]),
+                    "overview": {"points": ["点1", "点2", "点3"],
+                                 "speech": "今日のポイントなのだ。1つめ。2つめ。3つめ。"},
+                    "beats": [_part(), _part(), _part()]},
+            "sections": sections if sections is not None else [
+                {"genre": "AI", "hook": _part(), "items": [_item("s_a")], "more": ["s_b", "s_unknown"]},
+                {"genre": "開発", "hook": _part(), "items": [_item("s_c")], "more": []}]}
     data.update(over)
-    return data
+    return json.dumps(data, ensure_ascii=False)
 
 
-def test_台本は前後の説明を捨てて検証し_空の分野を捨てる():
-    raw = "はい、台本です。\n```json\n" + json.dumps(_script(), ensure_ascii=False) + "\n```"
-    data = short.parse_script(raw, known_ids={"s_cbd00d"})
-    assert [s["genre"] for s in data["sections"]] == ["AI"]
-    assert data["hook"]["caption"] == "始めるのだ。"           # 字幕が無ければ読み上げ
-    assert short.count_stories(data) == 3                      # 紹介1件＋ほかにも2件
+CANDS = [_cand("s_top"), _cand("s_a"), _cand("s_b", "話題B"), _cand("s_c", category="開発"),
+         _cand("s_d", "落とされた話題", category="開発")]
 
 
-def test_一覧に無い話題は台本に入れない():
-    with pytest.raises(ValueError):
-        short.parse_script(json.dumps(_script(), ensure_ascii=False), known_ids={"s_other"})
+def test_台本は前後の説明を捨て_トップと分野ごとの動画に分ける():
+    script = short.parse_script("はい。\n```json\n" + _data() + "\n```", CANDS)
+    assert [(s["kind"], s["genre"]) for s in script["shorts"]] == [
+        ("top", "今日のトップ"), ("genre", "AI"), ("genre", "開発")]
+    assert [p["kind"] for p in script["shorts"][0]["parts"]] == [
+        "hook", "overview", "item", "item", "item", "next"]
+    # 締めは次の動画の予告。最後の1本だけ終わりの一言
+    assert [s["parts"][-1]["speech"] for s in script["shorts"]] == [
+        "次は、AIなのだ。", "次は、開発なのだ。", "今日のニュースは以上なのだ。"]
+
+
+def test_どの話題も必ず1回だけ出す():
+    script = short.parse_script(_data(), CANDS)
+    assert sorted(short.story_ids(script)) == sorted(c.story_id for c in CANDS)
+    # Gemini が書き落とした話題は、同じ分類の多い分野へ足す。一覧に無い話題は入れない
+    assert script["shorts"][2]["more"] == [{"story_id": "s_d", "title": "落とされた話題"}]
+    # 二重に選ばれても1回
+    twice = [{"genre": "AI", "hook": _part(), "items": [_item("s_top"), _item("s_a")], "more": ["s_a", "s_b"]},
+             {"genre": "開発", "hook": _part(), "items": [_item("s_a"), _item("s_c")], "more": ["s_b"]}]
+    ids = short.story_ids(short.parse_script(_data(twice), CANDS))
+    assert len(ids) == len(set(ids)) == len(CANDS)
+
+
+def test_分野や紹介が多すぎたらたたみ_話題は落とさない():
+    cands = [_cand("s_top")] + [_cand(f"s_{i}", category=f"c{i // 6}") for i in range(36)]
+    sections = [{"genre": f"g{g}", "hook": _part(),
+                 "items": [_item(f"s_{g * 6 + i}") for i in range(6)], "more": []} for g in range(6)]
+    script = short.parse_script(_data(sections), cands)
+    assert len(script["shorts"]) == short.MAX_SHORTS
+    assert all(len(s["entries"]) <= short.MAX_ITEMS for s in script["shorts"])
+    assert sorted(short.story_ids(script)) == sorted(c.story_id for c in cands)
+
+
+def test_トップが使えない日は分野の動画だけにし_話題が無ければ失敗にする():
+    script = short.parse_script(_data(top={"story_id": "s_unknown"}), CANDS)
+    assert [s["kind"] for s in script["shorts"]] == ["genre", "genre"]
+    assert "s_top" in short.story_ids(script)
+    for bad in ("台本ではない", _data([]), _data([{"genre": "x", "items": [_item("s_unknown")]}])):
+        with pytest.raises(ValueError):
+            short.parse_script(bad, CANDS)
+
+
+def test_大きな数字は渡した本文にあるものだけ出す():
+    cand = [_cand("s", "39件の脆弱性修正", excerpt="影響は1,200社")]
+    assert short.grounded_number("39件", cand) == "39件"
+    assert short.grounded_number("1200社", cand) == "1200社"
+    assert short.grounded_number("40件", cand) == "" and short.grounded_number("多数", cand) == ""
 
 
 def test_全部を入れるよう指示し_読み手の像を渡す():
@@ -93,32 +142,45 @@ class _Voice:
 
 
 def test_場面と字幕の時刻は読み上げの長さで決まる(tmp_path):
-    script = short.parse_script(json.dumps(_script(), ensure_ascii=False))
+    top = short.parse_script(_data(), CANDS)["shorts"][0]
     voice = _Voice()
-    beats, cues, clips, total = short.build_timeline(script, voice, tmp_path)
-    assert [b.kind for b in beats] == ["hook", "overview", "genre", "item", "outro"]
-    assert voice.said[6:8] == ["一文目なのだ。", "二文目なのだ。"]          # 読み上げは speech
-    assert [c.text for c in cues][6:8] == ["一文目。", "二文目。"]         # 字幕は caption
+    beats, cues, clips, total = short.build_timeline(top, voice, tmp_path)
+    assert [b.kind for b in beats] == ["hook", "overview", "item", "item", "item", "next"]
+    assert [b.index for b in beats] == [0, 0, 1, 2, 3, 0]
+    assert voice.said[5:7] == ["一文目なのだ。", "二文目なのだ。"]          # 読み上げは speech
+    assert [(c.text, c.key) for c in cues[5:7]] == [("一文目。", "要点1"), ("二文目。", "要点2")]
     assert all(a.end <= b.start for a, b in zip(cues, cues[1:]))          # 字幕は重ならない
     assert len(beats[1].marks) == 4 and beats[1].marks[0] < beats[1].marks[1]
-    # 声の無い時間を作らない（試作2の「謎の間」）: 場面の長さは読み上げ＋短い間だけ
-    genre = beats[2]
-    assert genre.end - genre.start == pytest.approx(0.1 + 0.1 * len("まずはAIなのだ。") + 0.12)
-    assert [round(start, 3) for _, start in clips] == [round(c.start, 3) for c in cues]
-    assert total == pytest.approx(beats[-1].end)
+    # 声の無い時間は、文の間と話題の切れ目の決まった長さだけ（試作2の「謎の間」）
+    gaps = {round(b.start - a.end, 2) for a, b in zip(cues, cues[1:])}
+    assert gaps == {short.GAP_SENTENCE, short.GAP_TOPIC}
+    assert clips[0][1] == 0.0 and total == pytest.approx(cues[-1].end + short.TAIL)
 
 
 def test_HTMLは文字を逃がし_大事な語を強調し_クレジットを出す(tmp_path):
-    data = _script()
-    data["sections"][0]["items"][0]["headline"] = "<script>危険/Gemini"
-    script = short.parse_script(json.dumps(data, ensure_ascii=False))
-    beats, cues, _, total = short.build_timeline(script, _Voice(), tmp_path)
-    html = short.build_html(script, beats, cues, date_label="12/18", total=total)
+    sections = [{"genre": "AI", "hook": _part(), "more": [],
+                 "items": [_item("s_a", headline="<script>危険/Gemini", number="39件", note="補足の行")]}]
+    cands = [_cand("s_top"), _cand("s_a", "39件"), _cand("s_b", "話題B")]
+    ai = short.parse_script(_data(sections), cands)["shorts"][1]
+    beats, cues, _, total = short.build_timeline(ai, _Voice(), tmp_path)
+    html = short.build_html(ai, beats, cues, date_label="12/18", total=total, number=2, count=2)
     assert "<script>危険" not in html and "&lt;script&gt;危険" in html
-    assert "<em>Gemini</em>" in html
-    assert html.count('class="cap"') == len(cues)
+    assert "<em>Gemini</em>" in html and "39件" in html and "補足の行" in html
+    assert html.count('class="cap"') == len(cues) and "要点1" in html
     assert "VOICEVOX:ずんだもん" in html and 'lang="ja"' in html
-    assert "ほかの話題A" in html and "今日のポイント" in html
+    assert "話題B" in html and "2/2本目" in html
+
+
+def test_スレッドに全部の話題を元記事のリンク付きで並べる():
+    cands = [_cand("s_top", "A|B <x>", urls=["https://example.com/?a=1&b=2"])] + CANDS[1:]
+    script = short.parse_script(_data(), cands)
+    messages = short.list_messages(script, cands)
+    assert [t for t, _ in messages] == ["1/3本目 今日のトップ", "2/3本目 AI", "3/3本目 開発"]
+    body = "\n".join(b["text"]["text"] for _, blocks in messages for b in blocks)
+    assert "<https://example.com/?a=1&amp;b=2|A｜B &lt;x&gt;>" in body
+    assert body.count("• ") == len(cands)
+    small = short.list_messages(script, cands, limit=20)
+    assert "\n".join(b["text"]["text"] for _, bs in small for b in bs).count("• ") == len(cands)
 
 
 def test_毎日の成果物は動画で_声は無料のずんだもん():
@@ -148,17 +210,17 @@ def test_長い見出しは小さくして1行に収める():
     assert short.fit_size("とても長い見出しがここに入ってしまう場合") == 72
 
 
-def test_ほかにもは分野の間に分けて出す():
+def test_ほかにもは動画の間に分けて全部出す():
     slots = short.ticker_slots([f"見出し{i}" for i in range(10)], 0.0, 8.0)
     assert slots[0][1] == 0.0 and slots[-1][2] == pytest.approx(8.0)
-    assert sum(len(t.split(" ／ ")) for t, _, _ in slots) == 10
+    assert sum(len(group) for group, _, _ in slots) == 10
     assert all(z - a >= 1.5 for _, a, z in slots)
 
 
 def test_紹介した話題を知識ノートの項目にする():
-    script = short.parse_script(json.dumps(_script(), ensure_ascii=False))
-    cands = [short.Candidate(story_id="s_cbd00d", title="t", category="AI", code="ai",
-                             note_paths=["40_Knowledge/News/a"], urls=["https://example.com/a"])]
+    script = short.parse_script(_data(), CANDS)
+    cands = [_cand("s_a", "t", code="ai", note_paths=["40_Knowledge/News/a"],
+                   urls=["https://example.com/a"])]
     entries = short.knowledge_entries(script, cands, date_str="2026-12-18")
     assert len(entries) == 1
     e = entries[0]
@@ -184,22 +246,13 @@ def test_字幕が見出しになっていたら読み上げの文を出す():
     assert short.full_caption(speech, good) == good
 
 
-def test_紹介が多すぎたら後ろからほかにもへ移し_話題は落とさない():
-    items = [{"story_id": f"s_{i}", "headline": f"話題/{i}", "speech": "読むのだ。"}
-             for i in range(20)]
-    data = _script(sections=[{"genre": "AI", "speech": "AIなのだ。", "items": items[:12]},
-                             {"genre": "開発", "speech": "開発なのだ。", "items": items[12:]}])
-    script = short.parse_script(json.dumps(data, ensure_ascii=False))
-    assert sum(len(s["items"]) for s in script["sections"]) == short.MAX_ITEMS
-    assert short.count_stories(script) == 20
-    assert script["sections"][0]["more"][0] == "話題 8"
-
-
 def test_その日の台本を残し_同じ台本で作り直せる(tmp_path):
-    script = short.parse_script(json.dumps(_script(), ensure_ascii=False))
+    script = short.parse_script(_data(), CANDS)
     short.keep_script(tmp_path, "2026-12-19", script)
-    kept = json.loads((tmp_path / "state/short.json").read_text(encoding="utf-8"))
-    assert kept["date"] == "2026-12-19" and json.loads(kept["script"]) == script
+    kept = (tmp_path / "state/short.json").read_text(encoding="utf-8")
+    assert short.load_kept(kept, date_str="2026-12-19") == ("2026-12-19", script)
+    with pytest.raises(ValueError):
+        short.load_kept(kept, date_str="2026-12-20")        # 別の日の台本では作らない
 
 
 def test_指示の言い回しは主題名にしない():
@@ -212,3 +265,23 @@ def test_指示の言い回しは主題名にしない():
     for name in ("既存の主題なし", "AWS"):
         index.topics[name] = knowledge.Topic(name, "p", "ai", "2026-12-19", 1)
     assert knowledge.topic_names(index) == ["AWS"]
+
+
+def test_1コマの撮影に失敗したら_そのコマだけ撮り直す():
+    class Page:
+        def __init__(self, fails):
+            self.fails = fails
+
+        def screenshot(self, **kw):
+            self.fails -= 1
+            if self.fails >= 0:
+                raise RuntimeError("Unable to capture screenshot")
+            return b"jpg"
+
+    assert short.take_frame(Page(2), wait=0) == b"jpg"
+    with pytest.raises(RuntimeError):
+        short.take_frame(Page(9), wait=0)
+
+
+def test_字幕は小さいかなの前で改行しない():
+    assert short.caption_html("はっきり<b>") == "は\u2060っきり&lt;b&gt;"

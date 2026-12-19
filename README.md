@@ -47,14 +47,16 @@ Workers: `cd workers && node --test && npx wrangler@4 deploy`
 
 ## 毎日の成果物＝ニュース総まとめのショート動画（2026-12-18〜）
 
-本人の方針で、毎朝の成果物は**動画1本**にした（記事化・紙面はしない）。集めた中身は今までどおり Vault に保存し、動画で紹介した話題は知識ノート（`40_Knowledge/Tech`）へ積む。
+本人の方針で、毎朝の成果物は**ショート動画（1日最大5本）**にした（記事化・紙面はしない）。集めた中身は今までどおり Vault に保存し、動画で紹介した話題は知識ノート（`40_Knowledge/Tech`）へ積む。
 
-- 中身: その日の一覧の話題を**全部**。冒頭で「今日のポイント」3つ → 分野ごとに大事な話題を一言ずつ → 残りは上の帯に「ほかにも」で流す（読み上げない）
+- 分け方: トップ1本（一番驚く1話題。つかみ → 今日のポイント3つ → 説明）と、分野ごとに最大4本（各4件まで一言ずつ）。1本60秒以内
+- 漏らさない: 一覧の話題は**全部**、読み上げか上の帯の「ほかにも」のどちらかに1回出す。Gemini が落とした話題は `parse_script` が足す。元記事のリンクは投稿のスレッドに全件並べる
+- 大きな数字は、渡した題名と本文にあるものだけ出す（`grounded_number`）
 - 声: VOICEVOX のずんだもん（無料）。文ごとに読む速さをそろえ、名前の途中の「・」で止まらないようにしている。クレジット「VOICEVOX:ずんだもん」を出す
 - 見た目: 本人が参考に挙げた「かぷぷ | Midnight Cupcakes」の AI 動画編集のやり方に寄せた（決まりは `templates/short.css` の頭）
-- 作り: 朝の処理（`src/main.py` → `src/short.py` の `run_daily`）。Gemini が台本と知識メモを1回で書く → VOICEVOX（Actions では Docker）→ HTML を Playwright で1コマずつ撮り ffmpeg で MP4 → 一覧のチャンネルへ投稿
-- 縮退: 動画が作れない日は従来の一覧（記事化のボタン付き）を出す。`short.enabled: false` で従来の一覧だけに戻る
-- PC での試作: VOICEVOX を起動して `python -m src.short --date 2026-12-18 --script 台本.json --out 動画.mp4`
+- 作り: 朝の処理（`src/main.py` → `src/short.py` の `run_daily`）。Gemini が全部の動画の台本と知識メモを1回で書く → VOICEVOX（Actions では Docker）→ HTML を Playwright で1コマずつ撮り ffmpeg で MP4（2本ずつ同時に）→ 一覧のチャンネルへ1通で投稿
+- 縮退: 一部だけ作れなかった日は作れた分を出す。1本も作れない日は従来の一覧（記事化のボタン付き）を出す。`short.enabled: false` で従来の一覧だけに戻る
+- PC での試作: VOICEVOX を起動して `python -m src.short --script state/short.json --out 出力フォルダ`（`--only 2` で2本目だけ）
 - 品質は少しずつ上げ、世に出せる水準を目指す（本人の方針）
 
 ### 将来 YouTube に出すときの手順（メモ。今はしない）

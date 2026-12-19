@@ -42,26 +42,32 @@ class _MockLLM:
         return ""
 
     def _short(self, prompt: str) -> str:
-        """動画の台本。分野ごとに先頭2件を紹介し、残りは「ほかにも」へ入れる。"""
+        """動画の台本。先頭の話題をトップに、分野ごとに先頭2件を紹介する。
+
+        残りは書かない。書き落とした話題を `parse_script` が「ほかにも」へ足す経路を通す。
+        """
         import json
         stories = re.findall(r"^(s_[0-9a-f]+) \[([^\]]+)\] (.+)$", prompt, re.M)
+
+        def part(title: str) -> dict:
+            return {"headline": f"{title[:6]}/{title[6:12] or '話題'}", "emphasis": title[:2],
+                    "speech": f"{title[:30]}なのだ。", "keys": [title[:8]]}
+
+        def story(sid: str, title: str) -> dict:
+            return {"story_id": sid, "topic": title[:8], "facts": [title[:40]], "use": ""}
+
         groups: dict[str, list[tuple[str, str]]] = {}
-        for sid, cat, title in stories:
+        for sid, cat, title in stories[1:]:
             groups.setdefault(cat, []).append((sid, title))
-        sections = [{"genre": cat[:6], "speech": f"{cat[:6]}は{len(items)}件なのだ。",
-                     "items": [{"story_id": sid, "headline": f"{title[:6]}/{title[6:12] or '話題'}",
-                                "emphasis": title[:2], "speech": f"{title[:30]}なのだ。",
-                                "topic": title[:8], "facts": [title[:40]], "use": ""}
-                               for sid, title in items[:2]],
-                     "more": [title[:14] for _, title in items[2:]]}
-                    for cat, items in groups.items()]
-        heads = [title[:14] for _, _, title in stories[:3]]
+        sid, _, title = stories[0]
+        heads = [t[:14] for _, _, t in stories[:3]]
         return json.dumps({
-            "hook": {"big": "ニュース総まとめ", "speech": "今日のニュースなのだ。"},
-            "overview": {"points": heads, "speech": "今日のポイントなのだ。"
-                         + "".join(f"{h}なのだ。" for h in heads)},
-            "sections": sections,
-            "outro": {"big": "以上なのだ", "speech": "また明日なのだ。"}}, ensure_ascii=False)
+            "top": {**story(sid, title), "hook": part(title), "beats": [part(title)] * 3,
+                    "overview": {"points": heads, "speech": "今日のポイントなのだ。"
+                                 + "".join(f"{h}なのだ。" for h in heads)}},
+            "sections": [{"genre": cat[:6], "hook": part(items[0][1]),
+                          "items": [{**story(s, t), **part(t)} for s, t in items[:2]], "more": []}
+                         for cat, items in groups.items()]}, ensure_ascii=False)
 
     def _translate(self, prompt: str) -> str:
         """見出しの翻訳と短縮。Spec のモック定義どおり先頭へ `[翻訳]` を付ける。

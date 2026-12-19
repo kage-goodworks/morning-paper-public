@@ -75,7 +75,7 @@ def test_朝の処理が最後まで通り一覧とノートが出る(workspace)
     assert slack, "一覧が投稿されていない"
 
 
-def test_毎朝は一覧の代わりに動画を1つ出し_紹介した話題を知識に積む(workspace):
+def test_毎朝は一覧の代わりに動画を1通で出し_紹介した話題を知識に積む(workspace):
     run = workspace(video=True)
     state = State()
     result = main_mod.run_morning(run, state)
@@ -85,7 +85,15 @@ def test_毎朝は一覧の代わりに動画を1つ出し_紹介した話題を
     assert not list((root / "slack").glob("*-post.json")), "記事化のボタン付きの一覧は出さない"
     files = [json.loads(p.read_text(encoding="utf-8"))
              for p in sorted((root / "slack").glob("*-files.json"))]
-    assert len(files) == 1 and files[0]["files"][0].endswith(".mp4")
+    assert len(files) == 1 and 2 <= len(files[0]["files"]) <= 5      # 数本を1通にまとめる
+    assert all(f.endswith(".mp4") for f in files[0]["files"])
+    # 全部の話題が、元記事のリンク付きでスレッドに並ぶ
+    threads = [json.loads(p.read_text(encoding="utf-8"))
+               for p in sorted((root / "slack").glob("*-thread.json"))]
+    listed = [t for t in threads if "本目" in t["text"]]
+    assert len(listed) == len(files[0]["files"]) and all(t["thread_ts"] for t in listed)
+    body = json.dumps(listed, ensure_ascii=False)
+    assert body.count("• ") == result["listed"]
     assert "ニュース総まとめ" in files[0]["text"] and "VOICEVOX:ずんだもん" in files[0]["text"]
     assert state.listed_messages.get("2026-09-01")                    # 二重起動の見張りに使う
     assert (root / "vault/50_Logs/News/2026-09-01.md").exists()         # 集めた中身は今までどおり
