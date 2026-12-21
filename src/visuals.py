@@ -182,6 +182,17 @@ def clean(raw: Any, sentences: list[str], hint: str = "") -> list[dict]:
     return out
 
 
+def step_of(visual: dict, step: int, steps: int) -> dict:
+    """長い文を分けたときの、`step` 番目の絵。純粋関数。
+
+    2つの物が出る絵は、先に片方だけを見せてから2つの動きを見せる。1つの物の絵はそのまま出し直す。
+    """
+    if steps > 1 and step == 0 and visual.get("b"):
+        act = "launch" if ACTS[visual["act"]][1] else visual["act"]
+        return {"act": act, "a": visual["a"], "b": None}
+    return visual
+
+
 def prompt_lines() -> list[str]:
     """台本の指示文に入れる、絵の選び方。"""
     return [

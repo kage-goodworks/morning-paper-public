@@ -1,0 +1,123 @@
+"""動画の台本の検査。AI が指示を守らなかった所を見つける（純粋関数だけ）。
+
+2026-12-20 の初回で、指示文に書いてあっても守られないことが分かった:
+OpenAI の新モデルを見出しで「グーグル新モデル」と書く、セールを冒頭に出す、3場面の説明を
+1場面で済ませる、セキュリティの欄に旅行用品が並ぶ。見つけた点は `short.write_script` が
+AI へ返して書き直させ、直らなければ `short.parse_script` がその部分を使わない。
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+#: 会社と製品の呼び名。同じ行は同じもの。行の先頭が会社名
+_NAMES = [
+    ["OpenAI", "オープンAI", "オープンエーアイ", "ChatGPT", "チャットGPT", "チャットジーピーティー"],
+    ["Google", "グーグル", "Gemini", "ジェミニ", "ジェミナイ"],
+    ["Anthropic", "アンソロピック", "Claude", "クロード"],
+    ["Microsoft", "マイクロソフト", "Windows", "ウィンドウズ", "Copilot", "コパイロット"],
+    ["Apple", "アップル", "iPhone", "アイフォーン", "アイフォン"],
+    ["Amazon", "アマゾン", "AWS", "エーダブリューエス"],
+    ["Meta", "メタ社"],
+    ["NVIDIA", "エヌビディア"],
+    ["GitHub", "ギットハブ"],
+    ["テスラ", "Tesla"],
+    ["ソニー", "Sony"],
+    ["任天堂", "Nintendo"],
+    ["サムスン", "Samsung"],
+]
+
+
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "").lower()
+
+
+def _has(name: str, text: str) -> bool:
+    name = _plain(name)
+    if re.fullmatch(r"[a-z0-9 ]+", name):       # 英字は語として（Meta が metal に当たらない）
+        return bool(re.search(rf"(?<![a-z]){re.escape(name)}(?![a-z])", text))
+    if re.fullmatch(r"[ァ-ヶー]+", name):       # 「ワークロード」の中の「クロード」に当てない
+        return bool(re.search(rf"(?<![ァ-ヶー]){name}", text))
+    return name in text
+
+
+def wrong_names(text: str, source: str) -> list[str]:
+    """台本の文に出てくる会社のうち、元の題名・本文に出てこないもの。純粋関数。"""
+    said, given = _plain(text), _plain(source)
+    return [row[0] for row in _NAMES
+            if any(_has(n, said) for n in row) and not any(_has(n, given) for n in row)]
+
+
+#: 桁の字も含める（30万 と 30億 を同じにしない）
+_NUMBER = re.compile(r"\d+(?:\.\d+)?[万億兆]?")
+#: 丸めた数・合計・数え上げは、本文の数字と一致しなくてよい
+_ROUGH_BEFORE = re.compile(r"(?:約|およそ|合わせて|ほぼ)[^\d]{0,3}$")
+_ROUGH_AFTER = re.compile(r"^[万億兆千百\d]*[^\d]{0,3}(?:以上|超|余り|あまり|近く|台|強|弱)|^つ")
+
+
+def numbers(text: str) -> set[str]:
+    plain = unicodedata.normalize("NFKC", text or "")
+    return set(_NUMBER.findall(re.sub(r"(?<=\d),(?=\d)", "", plain)))
+
+
+def wrong_numbers(text: str, source: str) -> list[str]:
+    """台本の文の数字のうち、元の題名・本文に無いもの（丸めた数は除く）。純粋関数。"""
+    plain = re.sub(r"(?<=\d),(?=\d)", "", unicodedata.normalize("NFKC", text or ""))
+    given = numbers(source)
+    return [m.group() for m in _NUMBER.finditer(plain)
+            if m.group() not in given and not _ROUGH_BEFORE.search(plain[:m.start()])
+            and not _ROUGH_AFTER.search(plain[m.end():])]
+
+
+_SALE = re.compile(r"セール(?!ス)|お買い得|特価|クーポン|[%％]\s*(?:オフ|OFF|還元)|円引き|半額")
+
+
+def is_sale(titles: str) -> bool:
+    """題名が安売りの話題か。読み上げには選ばず「ほかにも」だけに出す。純粋関数。
+
+    本文は見ない（記事の途中に広告の語が混じる）。偽クーポンの詐欺などの注意喚起は安売りではない。
+    """
+    return bool(_SALE.search(titles or "")) and not re.search(r"詐欺|偽|注意", titles) \
+        and not _SECURITY.search(titles)
+
+
+def covered(text: str, by: str) -> float:
+    """`text` の2文字の並びのうち、`by` にもあるものの割合（0〜1）。純粋関数。"""
+    def pairs(text: str) -> set[str]:
+        t = re.sub(r"[\s、。！？!?・「」]|なのだ|のだ", "", _plain(text))
+        return {t[i:i + 2] for i in range(len(t) - 1)}
+    x = pairs(text)
+    return len(x & pairs(by)) / len(x) if x else 0.0
+
+
+# ---- 分野の仕分け ------------------------------------------------------------
+
+_AI = re.compile(r"(?<![A-Za-z])(?:AI|LLM|GPT)(?![A-Za-z])|ChatGPT|Claude|Gemini|OpenAI|Anthropic|生成AI|機械学習|エージェント")
+_SECURITY = re.compile(r"脆弱性|不正アクセス|漏えい|漏洩|流出|侵害|ハッカー|マルウェア|ランサム|サイバー|セキュリティ"
+                       r"|インシデント|フィッシング|バックドア|2FA|CVE")
+_DEV = re.compile(r"開発|プログラ|クラウド|インフラ|GitHub|AWS|Kubernetes|PostgreSQL|データベース|Linux|Python|Rust")
+_LIFE = re.compile(r"ガジェット|ゲーム|スマホ|スマートフォン|モニター|マウス|キーボード|イヤホン|旅行|ギフト|充電|家電"
+                   r"|暮らし|くらし|生活|趣味|買い物|セール(?!ス)")
+_BY_CODE = {"ai": "ai", "lang": "dev", "devtools": "dev", "infra": "dev", "security": "security",
+            "gadget": "life", "keyboard": "life"}
+
+
+def topic_kind(title: str, code: str = "", category: str = "") -> str:
+    """話題の分野（security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
+    if _SECURITY.search(title):
+        return "security"
+    if code in _BY_CODE and _BY_CODE[code] != "security":
+        return _BY_CODE[code]
+    for kind, rule in (("ai", _AI), ("life", _LIFE), ("dev", _DEV)):
+        if rule.search(title):
+            return kind
+    if code:
+        return _BY_CODE.get(code, "")
+    return next(iter(genre_kinds(category)), "")
+
+
+def genre_kinds(genre: str) -> list[str]:
+    """動画の分野名が受け持つ分野。純粋関数。"""
+    return [kind for kind, rule in (("security", _SECURITY), ("ai", _AI), ("dev", _DEV), ("life", _LIFE))
+            if rule.search(genre or "")]

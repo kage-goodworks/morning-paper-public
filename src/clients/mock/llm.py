@@ -60,11 +60,10 @@ class _MockLLM:
         for sid, cat, title in stories[1:]:
             groups.setdefault(cat, []).append((sid, title))
         sid, _, title = stories[0]
-        heads = [t[:14] for _, _, t in stories[:3]]
+        heads = [{"story_id": s, "text": t[:14], "speech": f"{t[:14]}の話題"} for s, _, t in stories[:3]]
         return json.dumps({
             "top": {**story(sid, title), "hook": part(title), "beats": [part(title)] * 3,
-                    "overview": {"points": heads, "speech": "今日のポイントなのだ。"
-                                 + "".join(f"{h}なのだ。" for h in heads)}},
+                    "overview": {"points": heads}},
             "sections": [{"genre": cat[:6], "hook": part(items[0][1]),
                           "items": [{**story(s, t), **part(t)} for s, t in items[:2]], "more": []}
                          for cat, items in groups.items()]}, ensure_ascii=False)
