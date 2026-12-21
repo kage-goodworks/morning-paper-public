@@ -15,7 +15,7 @@ from src.clients.real import http
 from src.models import Article
 
 
-def _cand(sid, title="話題", code="ai", excerpt="Geminiの発表", **kw):
+def _cand(sid, title="話題", code="ai", excerpt="Geminiの話題の発表", **kw):
     return short.Candidate(story_id=sid, title=title, category=code, code=code, excerpt=excerpt, **kw)
 
 
@@ -163,6 +163,19 @@ def test_一部の章が書けなくても_残りで作る():
         digest.write_script(Half(), cands[:1], date_str="2026-12-21")          # 全部書けなければ従来の一覧
 
 
+def test_本文が無い話題と_別の記事の本文が付いた話題は_見出しだけにする():
+    cands = [_cand("s_ok", "マイナポータルで障害", excerpt="マイナポータルの一部が止まった。Gemini"),
+             _cand("s_wrong", "トンネル火災で39人搬送", code="world", excerpt="【速報】現場にもう1人の隊員 陸上幕僚長"),
+             _cand("s_none", "https://example.com/a.pdf", excerpt="")]
+    script = digest.write_script(_All(), cands, date_str="2026-12-21")
+    assert [e["story_id"] for s in script["shorts"] for e in s["entries"]] == ["s_ok"]
+    assert sorted(m["story_id"] for s in script["shorts"] for m in s["more"]) == ["s_none", "s_wrong"]
+    with pytest.raises(ValueError):
+        digest.write_script(_All(), cands[1:], date_str="2026-12-21")
+    # 英語の記事は、元の題名とも突き合わせる
+    assert script_check.has_own_body("無料版 Bun 1.5 released", "The new Bun release")
+
+
 def test_章をまたいだ同じ出来事は_詳しい方だけを話す():
     class Same(_All):
         def complete(self, prompt, purpose):
@@ -217,6 +230,17 @@ def test_写真は大きさをそろえて作り直し_小さい印や別の形�
     assert photos.shrink(picture("8000x6000", "png")) is None        # 小さなファイルが巨大に膨らむ画像
     for bad in (b"<svg onload=alert(1)>", b"GIF89a", b"", b"\xff\xd8\xffbroken"):
         assert photos.shrink(bad) is None
+
+
+def test_ロゴや図は_ふちの色で見分けて切らずに出す(picture):
+    assert photos.plain_edge(photos.shrink(picture("800x450", "png"))[0]).startswith("#f")     # 赤1色
+    noisy = subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=800x450",
+                            "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"],
+                           capture_output=True, check=True).stdout
+    assert photos.plain_edge(noisy) == "" == photos.plain_edge(b"x")
+    html = short.photo_html("ph1", {"wide": 1.9, "credit": "a", "edge": "#ffffff"}, 0, 0, 1)
+    assert "contain;background-color:#ffffff" in html and "whole" in html
+    assert "cover" in short.photo_html("ph1", {"wide": 1.9, "credit": "a", "edge": ""}, 0, 0, 1)
 
 
 def test_話す話題の写真だけを集め_同じ画像はサイトの印とみなす(picture):

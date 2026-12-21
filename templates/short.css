@@ -285,8 +285,10 @@ em { font-style: normal; color: #FFE135; }
          animation: drop 0.3s cubic-bezier(.2, 1.4, .4, 1) var(--s) 1 both; }
 .print > div { position: absolute; inset: 0; background-position: center; background-repeat: no-repeat; }
 .look0 { animation: near 7s linear var(--s) 1 both; }
+.whole { animation: whole 7s linear var(--s) 1 both; }
 .look1 { animation: far 7s linear var(--s) 1 both; }
 @keyframes near { from { transform: scale(1); } to { transform: scale(1.08); } }
+@keyframes whole { from { transform: scale(1); } to { transform: scale(1.02); } }
 @keyframes far { from { transform: scale(1.1) translateX(-2%); } to { transform: scale(1.05) translateX(2%); } }
 .photo cite { position: absolute; right: 70px; top: 716px; font-size: 28px; font-style: normal; font-weight: 700;
               color: #FFFFFF; background: rgba(27, 24, 56, 0.8); border-radius: 10px; padding: 4px 16px 6px; }

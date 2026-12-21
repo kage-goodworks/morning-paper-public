@@ -278,6 +278,7 @@ def same_events(llm, items: list[dict]) -> list[list[str]]:
     known = {p["story_id"] for p in items}
     prompt = "\n".join([
         "次はニュース動画で話す話題の一覧です。同じ出来事・同じ発表を伝えている話題の組を見つけてください。",
+        "1つの事件や災害の続報（新しい目撃者・捜査・会見・報告の内容など）も、同じ組にする。",
         "同じ会社や同じ分野というだけの、別の出来事は組にしない。迷ったら組にしない。",
         '次の JSON だけを返す: {"same": [["story_id", "story_id"]]}（無ければ空の配列）', "",
         *(f"{p['story_id']} {p['headline'].replace('/', ' ')}: {p['caption']}" for p in items)])
@@ -362,7 +363,10 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
 
     `until`（monotonic）を過ぎたら、まだ頼んでいないまとまりと書き直しは頼まない。
     """
-    batches = plan(cands)
+    # 本文が無い・別の記事の本文が付いた話題は、話す中身が無いので見出しだけにする
+    batches = plan([c for c in cands if script_check.has_own_body(_titles(c), c.excerpt)])
+    if not batches:
+        raise ValueError("本文のある話題が無い")
 
     def work(batch) -> dict:
         genre, rows = batch

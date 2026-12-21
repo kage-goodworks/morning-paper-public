@@ -602,9 +602,12 @@ def _theme_css(theme: tuple[str, str, str]) -> str:
 
 def photo_html(name: str, photo: dict, step: int, start: float, seconds: float) -> str:
     """記事の写真1枚分。長い文では、寄り方を変えて出し直す。純粋関数。"""
-    fit = "cover" if 1.2 <= photo["wide"] <= 2.3 else "contain"
+    edge = photo.get("edge") or ""          # ふちが1色＝ロゴや図。切らずに全体を見せ、まわりを同じ色で埋める
+    fit = "cover" if 1.2 <= photo["wide"] <= 2.3 and not edge else "contain"
+    look = "whole" if edge else f"look{step % 2}"
+    fill = f";background-color:{edge}" if edge else ""
     return (f'<div class="stage photo" style="--s:{start:.3f}s;--d:{seconds:.3f}s"><div class="print">'
-            f'<div class="{name} look{step % 2}" style="background-size:{fit}"></div></div>'
+            f'<div class="{name} {look}" style="background-size:{fit}{fill}"></div></div>'
             f'<cite>写真: {_esc(photo["credit"])}</cite></div>')
 
 
@@ -686,7 +689,8 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
         f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s"><b>ほかにも</b><div>'
         + "".join(f'<p style="font-size:{fit_size(t, width=730, largest=38, smallest=22)}px">{_esc(t)}</p>'
                   for t in group) + "</div></div>"
-        for group, a, z in ticker_slots([m["title"] for m in short["more"]], 0.0, total))
+        for group, a, z in ticker_slots([m["title"] for m in short["more"]
+                                         if not m["title"].startswith("http")], 0.0, total))
     if not short["more"]:
         tickers = "".join(
             f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s"><b>このあと</b><div>'

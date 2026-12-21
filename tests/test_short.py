@@ -42,7 +42,7 @@ def test_記事ノートの本文の冒頭を取る():
     assert short.note_excerpt(text) == "本文の一文目。 二文目。"
 
 
-def _cand(sid, title="話題", category="AI", excerpt="Geminiの発表", **kw):
+def _cand(sid, title="話題", category="AI", excerpt="Geminiの話題の発表", **kw):
     return short.Candidate(story_id=sid, title=title, category=category, excerpt=excerpt, **kw)
 
 
@@ -329,7 +329,7 @@ def test_HTMLは文字を逃がし_写真と大事な語とクレジットを出
 
 def test_スレッドに全部の話題を元記事のリンクと時刻付きで並べる():
     cands = [_cand("s_a", "A|B <x>", urls=["https://example.com/?a=1&b=2"])] + CANDS[1:]
-    script = _script(cands)
+    script = _script()
     made = {1: {"seconds": 20.0, "starts": {}}, 2: {"seconds": 50.0, "starts": {"s_b": 2.0, "s_a": 45.0}}}
     times = short.timetable(made)
     assert times == ({1: 0.0, 2: 20.0}, {"s_b": 22.0, "s_a": 65.0})

@@ -41,6 +41,9 @@ def jpeg_size(raw: bytes) -> tuple[int, int]:
     return 0, 0
 
 
+#: ふちの色を見るときの縮めた大きさ
+EDGE_W, EDGE_H = 32, 18
+
 #: これより画素の多い画像は開かない（小さなファイルが巨大な画像に膨らむのを防ぐ）
 MAX_PIXELS = 40_000_000
 
@@ -62,6 +65,25 @@ def shrink(raw: bytes) -> tuple[bytes, int, int] | None:
     if done.returncode or width < MIN_WIDTH or height < MIN_HEIGHT:
         return None
     return done.stdout, width, height
+
+
+def plain_edge(raw: bytes) -> str:
+    """ふちが1色の画像（ロゴ・図）なら、その色（#rrggbb）。写真なら空。"""
+    done = subprocess.run(
+        [shutil.which("ffmpeg"), "-nostdin", "-loglevel", "error", "-f", "jpeg_pipe", "-i", "pipe:0",
+         "-frames:v", "1", "-vf", f"scale={EDGE_W}:{EDGE_H}:flags=area", "-pix_fmt", "rgb24",
+         "-f", "rawvideo", "pipe:1"], input=raw, capture_output=True, timeout=20)
+    if len(done.stdout) != EDGE_W * EDGE_H * 3:
+        return ""
+    dots = [done.stdout[i:i + 3] for i in range(0, len(done.stdout), 3)]
+    ring = [d for i, d in enumerate(dots) if i // EDGE_W in (0, EDGE_H - 1) or i % EDGE_W in (0, EDGE_W - 1)]
+    middle = [sorted(d[c] for d in ring)[len(ring) // 2] for c in range(3)]
+    same = [all(abs(d[c] - middle[c]) <= 14 for c in range(3)) for d in dots]
+    around = [same[i] for i, d in enumerate(dots)
+              if i // EDGE_W in (0, EDGE_H - 1) or i % EDGE_W in (0, EDGE_W - 1)]
+    rows = same[:EDGE_W] + same[-EDGE_W:]           # 横長のロゴは、左右の端まで文字が届く
+    plain = sum(around) >= 0.93 * len(around) or sum(rows) >= 0.97 * len(rows)
+    return "#" + "".join(f"{v:02x}" for v in middle) if plain else ""
 
 
 def _find_url(cand, fetch_text) -> str:
@@ -104,7 +126,8 @@ def collect(script: dict, cands: list, *, until: float, fetch=None, fetch_text=N
         cand = by_id.get(sid)
         host = urlsplit(cand.urls[0] if cand and cand.urls else url).hostname or ""
         return {"src": "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii"),
-                "credit": host.removeprefix("www."), "wide": round(width / height, 2)}
+                "credit": host.removeprefix("www."), "wide": round(width / height, 2),
+                "edge": plain_edge(raw)}
 
     # 期限が来たら、止まった通信を待たずに、取れた分だけで進む
     urls = run_until(find, [(p["story_id"], str(p.get("image") or "")) for p in told], workers=8, stop=until)

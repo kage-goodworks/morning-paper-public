@@ -103,6 +103,25 @@ _BY_CODE = {"ai": "ai", "lang": "dev", "devtools": "dev", "infra": "dev", "secur
             "gadget": "life", "keyboard": "life"}
 
 
+def _words(text: str) -> set[str]:
+    """突き合わせに使う語（英数字の語と、漢字・カタカナの2字ずつ）。"""
+    text = text.lower()
+    out = set(re.findall(r"[a-z][a-z0-9.+#-]{2,}|[0-9]{2,}", text))
+    for run in re.findall(r"[一-龥々]{2,}|[ァ-ヴー]{2,}", text):
+        out |= {run[i:i + 2] for i in range(len(run) - 1)}
+    return out
+
+
+def has_own_body(titles: str, body: str) -> bool:
+    """本文があり、題名の話をしているか。純粋関数。
+
+    動画付きのニュースのページでは、同じページに載る別の事件の速報を本文として拾うことがある
+    （2026-12-21、トンネル火災の話題に自衛隊の事件の本文が付いた）。
+    題名と重なる語が1つも無い本文は、その話題のものとみなさない。
+    """
+    return bool(_words(titles) & _words(body))
+
+
 def topic_kind(title: str, code: str = "", category: str = "") -> str:
     """話題の分野（world / hobby / security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
     if code in ("world", "hobby"):          # 「人権侵害」などを IT の話題に混ぜない
