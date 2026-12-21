@@ -2,8 +2,8 @@
 
 2026-12-20 の初回で、指示文に書いてあっても守られないことが分かった:
 OpenAI の新モデルを見出しで「グーグル新モデル」と書く、セールを冒頭に出す、3場面の説明を
-1場面で済ませる、セキュリティの欄に旅行用品が並ぶ。見つけた点は `short.write_script` が
-AI へ返して書き直させ、直らなければ `short.parse_script` がその部分を使わない。
+1場面で済ませる、セキュリティの欄に旅行用品が並ぶ。見つけた点は `digest.write_batch` が
+AI へ返して書き直させ、直らなければ `digest.parse_items` がその話題を使わない。
 """
 
 from __future__ import annotations
@@ -104,7 +104,9 @@ _BY_CODE = {"ai": "ai", "lang": "dev", "devtools": "dev", "infra": "dev", "secur
 
 
 def topic_kind(title: str, code: str = "", category: str = "") -> str:
-    """話題の分野（security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
+    """話題の分野（world / hobby / security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
+    if code in ("world", "hobby"):          # 「人権侵害」などを IT の話題に混ぜない
+        return code
     if _SECURITY.search(title):
         return "security"
     if code in _BY_CODE and _BY_CODE[code] != "security":

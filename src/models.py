@@ -12,7 +12,7 @@ from typing import Any
 
 CATEGORIES = [
     "ai", "lang", "devtools", "infra", "industry", "security",
-    "gadget", "keyboard", "career",
+    "gadget", "keyboard", "career", "world", "hobby",
 ]
 
 

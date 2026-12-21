@@ -62,6 +62,14 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     if outside:
         run.note_status(f"対象期間外: {outside}件を除外しました（{since} より前）")
 
+    # 件数の上限は重複排除より先に掛ける（後だと、同じ話題のほかの情報源の記事まで消える）
+    capped = organize.cap_sources(articles, {
+        str(s.get("id")): int(s["max_items"])
+        for s in config.get("sources", []) or [] if s.get("max_items")})
+    if len(capped) < len(articles):
+        run.note_status(f"情報源ごとの上限: {len(articles) - len(capped)}件を除外しました")
+    articles = capped
+
     # 3. 重複排除と seen の除外（AC-1 / AC-12）
     articles, dropped = organize.dedupe(
         articles, seen=state.seen, title_norm=state.title_norm,
@@ -93,7 +101,8 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     # 6. カテゴリの上書き
     keyword_map = dict(config.get("categories.keywords", {}) or {})
     for article in articles:
-        article.category = organize.categorize(article, keyword_map)
+        article.category = organize.categorize(
+            article, keyword_map, fixed=config.get("categories.fixed", []) or [])
 
     # 7. タイトルの翻訳（AC-25）
     started = monotonic()
@@ -141,7 +150,8 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     # 10. カテゴリごとの上限（FR-3「バランスと繰り越し」）
     shown, counts = organize.apply_limits(
         stories, order=order,
-        per_category=int(config.get("limits.per_category", 12)))
+        per_category=int(config.get("limits.per_category", 12)),
+        by_category=dict(config.get("limits.per_category_by", {}) or {}))
     shown_ids = {s.id for group in shown.values() for s in group}
     unpublished = [s for s in stories
                    if s.status == "carryover" and s.id not in shown_ids]

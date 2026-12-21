@@ -212,7 +212,7 @@ class RealSlackClient:
                 upload_url, data=data, method="POST",
                 headers={"Content-Type": "application/octet-stream",
                          "User-Agent": http.USER_AGENT})
-            with urllib.request.urlopen(request, timeout=120.0) as response:
+            with urllib.request.urlopen(request, timeout=300.0) as response:
                 status = getattr(response, "status", 200)
                 body = response.read(1024).decode("utf-8", "replace")
             # アップロード先は失敗しても例外にならないことがある。届かなかったファイルの

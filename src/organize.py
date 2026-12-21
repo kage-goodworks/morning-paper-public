@@ -270,8 +270,11 @@ def keyword_hits(title: str, word: str) -> bool:
     return word.lower() in title.lower()
 
 
-def categorize(article: Article, keyword_map: dict[str, list[str]]) -> str:
+def categorize(article: Article, keyword_map: dict[str, list[str]],
+               fixed: Iterable[str] = ()) -> str:
     """見出しのキーワードでソース既定のカテゴリを上書きする（FR-3）。"""
+    if article.category in fixed:           # 「人事」「認証」などの語は、世の中のニュースにもふつうに出る
+        return article.category
     title = article.title or ""
     for category, words in (keyword_map or {}).items():
         for word in words:
@@ -466,7 +469,19 @@ def expire(stories: list[Story], *, today: str, carryover_days: int = 7
     return kept, removed
 
 
-def apply_limits(stories: list[Story], *, order: list[str], per_category: int
+def cap_sources(articles: list[Article], limits: dict[str, int]) -> list[Article]:
+    """1日に何十件も出す情報源は、新しい順に決めた数だけ使う。順番は変えない。純粋関数。"""
+    counts: dict[str, int] = {}
+    keep = set()
+    for article in sort_newest_first([a for a in articles if a.source in limits]):
+        counts[article.source] = counts.get(article.source, 0) + 1
+        if counts[article.source] <= limits[article.source]:
+            keep.add(article.id)
+    return [a for a in articles if a.source not in limits or a.id in keep]
+
+
+def apply_limits(stories: list[Story], *, order: list[str], per_category: int,
+                 by_category: dict[str, int] | None = None
                  ) -> tuple[dict[str, list[Story]], dict[str, tuple[int, int]]]:
     """カテゴリごとに新しい順で上限まで切る。順位付けはしない（FR-3）。
 
@@ -479,7 +494,7 @@ def apply_limits(stories: list[Story], *, order: list[str], per_category: int
 
     for category, items in grouped.items():
         ordered = sort_newest_first(items)
-        keep = ordered[:per_category]
+        keep = ordered[:int((by_category or {}).get(category, per_category))]
         shown[category] = keep
         counts[category] = (len(ordered), len(keep))
     return shown, counts

@@ -270,6 +270,7 @@ def test_今月の利用時間が上限に近ければ作り直さず_1度だけ
     articles_mod.run_articles(_run(tmp_path), state, story_ids=listed,
                               message_ts=result["message_ts"])
     run = _run(tmp_path)
+    run.config.data["budget"]["monthly_minutes_soft"] = 1600      # 公開リポジトリでは無料なので、本番は止めている
     run.record_usage(state, 1700)
     assert any("実行時間" in r for r in run.reports)
     run.reports.clear()

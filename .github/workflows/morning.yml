@@ -66,7 +66,8 @@ jobs:
     # 普段は10分前後。止まった日の翌朝は2日分（600件超）を処理して15分を超え、一覧を
     # 出した直後に打ち切られて記録が残らなかった（2026-10-31）。公開リポジトリで時間は
     # 無料なので余裕を取る
-    timeout-minutes: 45
+    # 2026-12-21 からまとめ動画（10〜25分）を作るため、さらに延ばした
+    timeout-minutes: 140
     steps:
       # サードパーティActionはcommit SHAで固定する（NFR-3）
       - name: リポジトリの取得
@@ -127,8 +128,8 @@ jobs:
           VAULT_DEPLOY_KEY: ${{ secrets.VAULT_DEPLOY_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VOICEVOX_URL: http://127.0.0.1:50021
-        # ジョブ全体（45分）より先に切り、後の「状態のcommit」の時間を残す
-        timeout-minutes: 40
+        # ジョブ全体より先に切り、後の「状態のcommit」の時間を残す
+        timeout-minutes: 115
         run: python -m src.main
 
       - name: 状態のcommit

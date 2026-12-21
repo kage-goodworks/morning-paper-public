@@ -42,31 +42,16 @@ class _MockLLM:
         return ""
 
     def _short(self, prompt: str) -> str:
-        """動画の台本。先頭の話題をトップに、分野ごとに先頭2件を紹介する。
-
-        残りは書かない。書き落とした話題を `parse_script` が「ほかにも」へ足す経路を通す。
-        """
+        """動画の1章分の台本。最後の話題は書き落とし、「ほかにも」へ足す経路を通す。"""
         import json
         stories = re.findall(r"^(s_[0-9a-f]+) \[([^\]]+)\] (.+)$", prompt, re.M)
-
-        def part(title: str) -> dict:
-            return {"headline": f"{title[:6]}/{title[6:12] or '話題'}", "emphasis": title[:2],
-                    "speech": f"{title[:30]}なのだ。", "keys": [title[:8]]}
-
-        def story(sid: str, title: str) -> dict:
-            return {"story_id": sid, "topic": title[:8], "facts": [title[:40]], "use": ""}
-
-        groups: dict[str, list[tuple[str, str]]] = {}
-        for sid, cat, title in stories[1:]:
-            groups.setdefault(cat, []).append((sid, title))
-        sid, _, title = stories[0]
-        heads = [{"story_id": s, "text": t[:14], "speech": f"{t[:14]}の話題"} for s, _, t in stories[:3]]
-        return json.dumps({
-            "top": {**story(sid, title), "hook": part(title), "beats": [part(title)] * 3,
-                    "overview": {"points": heads}},
-            "sections": [{"genre": cat[:6], "hook": part(items[0][1]),
-                          "items": [{**story(s, t), **part(t)} for s, t in items[:2]], "more": []}
-                         for cat, items in groups.items()]}, ensure_ascii=False)
+        items = [{"story_id": sid, "size": "small", "score": 80 - i, "mine": i == 0,
+                  "headline": f"{title[:6]}/{title[6:12] or '話題'}", "emphasis": title[:2],
+                  "speech": f"{title[:30]}なのだ。", "keys": [title[:8]],
+                  "point": {"speech": title[:14], "caption": title[:14]},
+                  "topic": title[:8], "facts": [title[:40]], "use": ""}
+                 for i, (sid, _, title) in enumerate(stories)]
+        return json.dumps({"items": items[:-1] or items, "skip": []}, ensure_ascii=False)
 
     def _translate(self, prompt: str) -> str:
         """見出しの翻訳と短縮。Spec のモック定義どおり先頭へ `[翻訳]` を付ける。

@@ -10,10 +10,13 @@
 from __future__ import annotations
 
 import gzip
+import http.client
+import ipaddress
 import json
 import re
 import os
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -107,6 +110,87 @@ def fetch_bytes(url: str, *, timeout: float = DEFAULT_TIMEOUT,
     if len(raw) > MAX_BYTES:
         raise FetchError(f"応答が大きすぎる（{MAX_BYTES}バイト超）: {url[:80]}")
     return raw
+
+
+def _check_resolved(url: str) -> None:
+    """名前解決の結果が内部アドレスなら断る。"""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        found = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise FetchError(f"名前を引けない: {url[:80]}") from exc
+    for row in found:
+        if not ipaddress.ip_address(row[4][0].split("%")[0]).is_global:
+            raise ClientError(f"取得先として許可されていないアドレス: {url[:80]}")
+
+
+def _check_peer(sock) -> None:  # noqa: ANN001
+    """実際に繋がった相手が内部アドレスなら、何も送らずに断る。
+
+    名前解決を先に検査しても、接続のときに別の答えが返ることがある（DNS rebinding）。
+    """
+    if not ipaddress.ip_address(sock.getpeername()[0].split("%")[0]).is_global:
+        sock.close()
+        raise ClientError("取得先として許可されていないアドレス")
+
+
+class _PublicHTTP(http.client.HTTPConnection):
+    def connect(self) -> None:
+        super().connect()
+        _check_peer(self.sock)
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        super().connect()
+        _check_peer(self.sock)
+
+
+class _PublicHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+    def http_open(self, req):  # noqa: ANN001
+        return self.do_open(_PublicHTTP, req)
+
+    def https_open(self, req):  # noqa: ANN001
+        return self.do_open(_PublicHTTPS, req, context=ssl.create_default_context())
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        _check_target(newurl)
+        _check_resolved(newurl)
+        if fp is not None:
+            fp.close()                  # 標準の処理は、転送の応答の本文を上限なしで読む
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_public(url: str, *, accept: str, timeout: float = 15.0) -> bytes:
+    """外部が決めた行き先（記事のページと写真）を1回だけ取りに行く。
+
+    転送のたびに行き先を確かめる。圧縮は頼まない（展開で膨らませない）。
+    """
+    _check_target(url)
+    _check_resolved(url)
+    quoted = urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+    request = urllib.request.Request(quoted, headers={"User-Agent": USER_AGENT, "Accept": accept})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PublicHandler, _CheckedRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(MAX_BYTES + 1)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        raise FetchError(f"取れない: {type(exc).__name__}") from exc
+    if len(raw) > MAX_BYTES:
+        raise FetchError("応答が大きすぎる")
+    return raw
+
+
+def fetch_image(url: str) -> bytes:
+    """記事の写真。中身の検査は `photos.shrink`。"""
+    return fetch_public(url, accept="image/jpeg,image/png,image/webp")
+
+
+def fetch_page(url: str) -> str:
+    """写真の場所を探すための記事ページ。"""
+    return decode_text(fetch_public(url, accept="text/html"))
 
 
 #: ページが宣言している文字コード

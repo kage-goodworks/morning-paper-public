@@ -85,13 +85,13 @@ def test_毎朝は一覧の代わりに動画を1通で出し_紹介した話題
     assert not list((root / "slack").glob("*-post.json")), "記事化のボタン付きの一覧は出さない"
     files = [json.loads(p.read_text(encoding="utf-8"))
              for p in sorted((root / "slack").glob("*-files.json"))]
-    assert len(files) == 1 and 2 <= len(files[0]["files"]) <= 5      # 数本を1通にまとめる
+    assert len(files) == 1 and len(files[0]["files"]) == 1      # 1日1本
     assert all(f.endswith(".mp4") for f in files[0]["files"])
     # 全部の話題が、元記事のリンク付きでスレッドに並ぶ
     threads = [json.loads(p.read_text(encoding="utf-8"))
                for p in sorted((root / "slack").glob("*-thread.json"))]
-    listed = [t for t in threads if "本目" in t["text"]]
-    assert len(listed) == len(files[0]["files"]) and all(t["thread_ts"] for t in listed)
+    listed = [t for t in threads if "• " in json.dumps(t, ensure_ascii=False)]
+    assert listed and all(t["thread_ts"] for t in listed)
     body = json.dumps(listed, ensure_ascii=False)
     assert body.count("• ") == result["listed"]
     assert "ニュース総まとめ" in files[0]["text"] and "VOICEVOX:ずんだもん" in files[0]["text"]

@@ -33,7 +33,9 @@ models:
     translate: [gemini-flash-lite-latest, gemini-3.5-flash-lite, gemini-flash-latest]
 
 categories:
-  order: [ai, lang, devtools, infra, industry, security, gadget, keyboard, career]
+  order: [world, ai, lang, devtools, infra, industry, security, gadget, keyboard, career, hobby]
+  # この分野の情報源の記事は、見出しの語で別の分野へ移さない
+  fixed: [world, hobby]
   labels:
     ai: AI・機械学習
     lang: 言語・フレームワーク
@@ -44,6 +46,8 @@ categories:
     gadget: ガジェット
     keyboard: キーボード
     career: 学習・キャリア
+    world: 世の中
+    hobby: ゲーム・アニメ・3D
     other: その他
   # 見出しのキーワードによる上書き。ソース既定より優先する。
   keywords:
@@ -80,7 +84,9 @@ knowledge:
 # GitHub Actions の利用時間（2026-10-30）。非公開リポジトリの無料枠は月2,000分。
 # 使い切ると朝の処理も動かない。見積りが soft を超えたら自動の作り直しを止め、1度知らせる
 budget:
-  monthly_minutes_soft: 1600
+  # 2026-10-31 に公開リポジトリにしてからは無料で上限が無い。まとめ動画で毎朝1時間前後
+  # 使うようになったため、見張りを止めた（0 で無効。2026-12-21）
+  monthly_minutes_soft: 0
   monthly_minutes_limit: 2000
   setup_minutes: 4           # 依存・フォント・Chromium の導入など、Python の外の時間の見積り
 
@@ -96,6 +102,7 @@ auto_retry:
 
 limits:
   per_category: 12
+  per_category_by: { world: 24, hobby: 14 }   # 分野ごとの例外
   carryover_days: 7
   listed_days: 90            # 一覧に出した話題をstate.jsonに残す日数。Slackの履歴が90日
   articles_per_request: 5
@@ -107,7 +114,7 @@ limits:
   article_chars: [600, 900]
   career_hint_per_request: 1
   firecrawl_monthly: 900
-  extract_seconds: 360       # 本文取得全体の上限。朝のジョブを15分に収める（NFR-6）
+  extract_seconds: 600       # 本文取得全体の上限
   gallery_items: 6           # 写真集1ページに並べる投稿の数
 
 retry:
@@ -153,6 +160,22 @@ releases:
 # `fulltext: true` はフィードが本文を全文配信しているもの。本文取得の1段目で
 # 済むので、取りに行く回数が減る。判断がつかないものは false にしてある。
 sources:
+  # --- 世の中（2026-12-21 追加。本人の要望: 普通の世の中のニュースも知りたい） ------
+  # www3.nhk.or.jp の旧フィードは 2026-08 で更新が止まっている（200 は返る）
+  - { id: nhk_main,        type: rss, url: "https://news.web.nhk/n-data/conf/na/rss/cat0.xml",           category: world,    fulltext: false }
+  - { id: yahoo_top,       type: rss, url: "https://news.yahoo.co.jp/rss/topics/top-picks.xml",          category: world,    fulltext: false }
+  - { id: yahoo_domestic,  type: rss, url: "https://news.yahoo.co.jp/rss/topics/domestic.xml",           category: world,    fulltext: false }
+  - { id: yahoo_world,     type: rss, url: "https://news.yahoo.co.jp/rss/topics/world.xml",              category: world,    fulltext: false }
+  - { id: yahoo_business,  type: rss, url: "https://news.yahoo.co.jp/rss/topics/business.xml",           category: world,    fulltext: false }
+  - { id: yahoo_science,   type: rss, url: "https://news.yahoo.co.jp/rss/topics/science.xml",            category: world,    fulltext: false }
+
+  # --- ゲーム・アニメ・3D（2026-12-21 追加。本人の制作と趣味） ----------------------
+  - { id: automaton,       type: rss, url: "https://automaton-media.com/feed/",                          category: hobby,    fulltext: false, max_items: 5 }
+  - { id: animeanime,      type: rss, url: "https://animeanime.jp/rss20/index.rdf",                      category: hobby,    fulltext: false, max_items: 4 }
+  - { id: cgworld,         type: rss, url: "https://cgworld.jp/atom.xml",                                category: hobby,    fulltext: false, max_items: 3 }
+  - { id: 3dnchu,          type: rss, url: "https://3dnchu.com/feed/",                                   category: hobby,    fulltext: false, max_items: 3 }
+  - { id: moguravr,        type: rss, url: "https://www.moguravr.com/feed/",                             category: hobby,    fulltext: false, max_items: 3 }
+
   # --- AI・機械学習 ---------------------------------------------------------
   - { id: openai_news,     type: rss, url: "https://openai.com/news/rss.xml",                            category: ai,       fulltext: false }
   - { id: google_ai,       type: rss, url: "https://blog.google/technology/ai/rss/",                     category: ai,       fulltext: false }
@@ -214,7 +237,8 @@ sources:
   - { id: stackoverflow,   type: rss, url: "https://stackoverflow.blog/feed/",                           category: career,   fulltext: false }
   - { id: hatena_it,       type: rss, url: "https://b.hatena.ne.jp/hotentry/it.rss",                     category: career,   fulltext: false }
 
-# 毎日の成果物＝ニュースの「総まとめ」ショート動画（縦 1080x1920、目安 1〜3分。src/short.py）。
+# 毎日の成果物＝ニュースのまとめ動画（縦 1080x1920、1日1本、10〜25分。src/short.py）。
+# 本人だけが見る（2026-12-21）。記事の写真を使うので、YouTube などには公開しない。
 # 本人の方針（2026-12-18）: 記事化はせず、毎朝この動画だけを一覧のチャンネルに出す。
 # 集めた中身は今までどおり Vault に保存し、動画で紹介した話題は知識ノートに積む。
 # 声は VOICEVOX のずんだもん（無料。Actions では Docker）。有料のサービスは使わない。
@@ -227,8 +251,10 @@ short:
   voicevox_url: http://127.0.0.1:50021
   voicevox_speaker: 3      # ずんだもん（ノーマル）。クレジット「VOICEVOX:ずんだもん」を出す
   voicevox_rate: 9.6       # 1秒あたりのモーラ数。文ごとに速さをこれにそろえる
-  workers: 2              # 同時に作る動画の数
-  budget_minutes: 22      # この時間を過ぎたら次の動画を作らない（朝の処理は40分で打ち切られる）
-  grace_minutes: 5        # 作りかけの動画を待つ時間。過ぎたらやめ、できた分だけ出す
-  stop_minutes: 33        # 朝の処理の開始からここまでで必ず動画作りをやめる
+  photos: true            # 記事の写真を出す。動画を公開するときは必ず false にする
+  max_minutes: 25         # 動画の長さの上限の目安。あふれた話題は「ほかにも」へ回す
+  workers: 3              # 同時に作る章の数
+  budget_minutes: 68      # この時間を過ぎたら次の章を作らない（朝の処理は115分で打ち切られる）
+  grace_minutes: 12       # 作りかけの章を待つ時間。過ぎたらやめ、できた章だけをつなぐ
+  stop_minutes: 82        # 朝の処理の開始からここまでで必ず動画作りをやめる（つなぐ・投稿・記録に30分残す）
   voicevox_pause: 0.25     # 読点などの間の長さの倍率（1 で VOICEVOX の既定）

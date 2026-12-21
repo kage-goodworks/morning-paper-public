@@ -276,3 +276,21 @@ em { font-style: normal; color: #FFE135; }
 .q { left: calc(60px + var(--i) * 730px - var(--i) * var(--i) * 100px); top: calc(200px - var(--i) * 40px); width: 240px; height: 260px; font-size: 230px; line-height: 1;
      color: #FFE135; paint-order: stroke fill; -webkit-text-stroke: 20px #1B1838;
      animation: say 1.4s ease-in-out calc(var(--s) + var(--i) * 0.3s) infinite both; }
+
+/* --- 記事の写真（src/photos.py）。白いふちの写真を置き、ゆっくり寄る ------------------ */
+
+.print { position: absolute; left: 50px; width: 980px; top: 112px; height: 584px; overflow: hidden;
+         background: #1B1838; border: 14px solid #FFFFFF; border-radius: 36px;
+         box-shadow: 0 0 0 8px #1B1838, 0 22px 0 4px #1B1838;
+         animation: drop 0.3s cubic-bezier(.2, 1.4, .4, 1) var(--s) 1 both; }
+.print > div { position: absolute; inset: 0; background-position: center; background-repeat: no-repeat; }
+.look0 { animation: near 7s linear var(--s) 1 both; }
+.look1 { animation: far 7s linear var(--s) 1 both; }
+@keyframes near { from { transform: scale(1); } to { transform: scale(1.08); } }
+@keyframes far { from { transform: scale(1.1) translateX(-2%); } to { transform: scale(1.05) translateX(2%); } }
+.photo cite { position: absolute; right: 70px; top: 716px; font-size: 28px; font-style: normal; font-weight: 700;
+              color: #FFFFFF; background: rgba(27, 24, 56, 0.8); border-radius: 10px; padding: 4px 16px 6px; }
+
+.mine { position: absolute; right: 84px; top: 776px; z-index: 2; font-size: 38px; line-height: 1; color: #1B1838;
+        background: #FFE135; border: 6px solid #1B1838; border-radius: 999px; padding: 12px 26px; }
+.scene .mine.pop { -webkit-text-stroke: 0; text-shadow: none; }

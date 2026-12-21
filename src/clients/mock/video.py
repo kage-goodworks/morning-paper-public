@@ -19,3 +19,7 @@ class MockVideoMaker:
         out.write_bytes(b"mock video\n")
         self.made.append({"date": date_str, "script": script})
         return out
+
+    def join(self, paths: list[Path], out: Path) -> Path:
+        out.write_bytes(b"".join(p.read_bytes() for p in paths))
+        return out
