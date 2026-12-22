@@ -25,8 +25,49 @@ _KINDS = [(b"\xff\xd8\xff", "jpeg_pipe"), (b"\x89PNG\r\n\x1a\n", "png_pipe")]
 def kind_of(raw: bytes) -> str:
     """画像の形式。使わないものは空。純粋関数。"""
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "webp_pipe"
+        # 動く WebP（3D人の写真）は、止まった WebP の読み方では読めない
+        return "webp_anim" if raw[12:16] == b"VP8X" and len(raw) > 20 and raw[20] & 0x02 else "webp_pipe"
     return next((name for head, name in _KINDS if raw.startswith(head)), "")
+
+
+def _chunks(raw: bytes, start: int):
+    """RIFF の中の (名前, 中身) を順に。壊れていればそこで止まる。"""
+    i = start
+    while i + 8 <= len(raw):
+        name, size = raw[i:i + 4], struct.unpack("<I", raw[i + 4:i + 8])[0]
+        if i + 8 + size > len(raw):
+            return
+        yield name, raw[i + 8:i + 8 + size]
+        i += 8 + size + (size & 1)
+
+
+def _chunk(name: bytes, data: bytes) -> bytes:
+    return name + struct.pack("<I", len(data)) + data + (b"\0" if len(data) & 1 else b"")
+
+
+def still_webp(raw: bytes) -> bytes:
+    """動く WebP の最初の1コマを、止まった WebP に組み直す。できなければ空。純粋関数。
+
+    本番（GitHub Actions）の ffmpeg は動く WebP を読めない（ffmpeg 9.0 から）。
+    新しいソフトを入れずに読めるよう、1コマ目の絵の部分だけを取り出す。
+    """
+    frame = next((data for name, data in _chunks(raw, 12) if name == b"ANMF"), b"")
+    if len(frame) < 16:
+        return b""
+    width = 1 + int.from_bytes(frame[6:9], "little")
+    height = 1 + int.from_bytes(frame[9:12], "little")
+    canvas = (1 + int.from_bytes(raw[24:27], "little"), 1 + int.from_bytes(raw[27:30], "little"))
+    if frame[0:6] != bytes(6) or (width, height) != canvas:
+        return b""                  # 1コマ目が絵の一部だけのときは使わない（位置と余白が失われる）
+    parts = {name: data for name, data in _chunks(frame, 16) if name in (b"ALPH", b"VP8 ", b"VP8L")}
+    picture = next(((n, d) for n, d in parts.items() if n != b"ALPH"), None)
+    if picture is None:
+        return b""
+    body = _chunk(*picture)
+    if b"ALPH" in parts and picture[0] == b"VP8 ":
+        head = bytes([0x10, 0, 0, 0]) + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+        body = _chunk(b"VP8X", head) + _chunk(b"ALPH", parts[b"ALPH"]) + body
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
 
 
 def jpeg_size(raw: bytes) -> tuple[int, int]:
@@ -54,6 +95,9 @@ def shrink(raw: bytes) -> tuple[bytes, int, int] | None:
     元のファイルをそのまま画面に載せず、必ず作り直した JPEG だけを使う。
     """
     kind = kind_of(raw)
+    if kind == "webp_anim":
+        raw = still_webp(raw)
+        kind = "webp_pipe" if raw else ""
     ffmpeg = shutil.which("ffmpeg")
     if not kind or not ffmpeg:
         return None

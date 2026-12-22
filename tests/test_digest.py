@@ -13,6 +13,7 @@ import pytest
 from src import digest, organize, photos, script_check, short
 from src.clients.real import http
 from src.models import Article
+from src.retry import NonRetryable
 
 
 def _cand(sid, title="話題", code="ai", excerpt="Geminiの話題の発表", **kw):
@@ -132,8 +133,36 @@ def test_導入だけの話は書き直させ_商品の価格は必ず言わせ�
     assert not any(p.startswith("s_3:") for p in problems)          # 世の中の金額までは求めない
     problems = []
     digest.parse_items(_raw(_item("s_2", number="4,580円")), cands[1:2], problems)
+    assert any("4,580円" in p for p in problems)              # 画面だけでは足りない。読み上げでも言う
+    problems = []
+    digest.parse_items(_raw(_item("s_2", number="999円", speech="ドックは4,580円なのだ。持ち運べるのだ。",
+                                  caption="ドックは4,580円。持ち運べる。")), cands[1:2], problems)
+    assert any("4,580円" in p for p in problems)              # 本文に無い価格は画面から消えるので、言い直させる
+    problems = []
+    digest.parse_items(_raw(_item("s_2", number="4,580円", speech="ドックは4,580円なのだ。持ち運べるのだ。",
+                                  caption="ドックは4,580円。持ち運べる。")), cands[1:2], problems)
     assert not problems
     assert script_check.prices("$19.99 と 1万円、12,800円") == ["$19.99", "1万円", "12,800円"]
+
+
+def test_価格は本文と同じ金額でないと通さない_数字のある文は中身がある():
+    assert script_check.same_price("4580円", "重さ250g、価格4,580円")
+    assert not script_check.same_price("250円", "重さ250g、価格4,580円")
+    assert not script_check.only_news(["新型を4,580円で発売した。", "無料修理を開始した。"])
+
+
+def test_動くWebPで1コマ目が絵の一部だけなら使わない():
+    import struct
+    def chunk(n, d):
+        return n + struct.pack("<I", len(d)) + d + (b"\0" if len(d) & 1 else b"")
+    vp8x = chunk(b"VP8X", bytes([0x02, 0, 0, 0]) + (99).to_bytes(3, "little") + (99).to_bytes(3, "little"))
+    def anim(x, w):
+        head = x.to_bytes(3, "little") + bytes(3) + (w - 1).to_bytes(3, "little") + (w - 1).to_bytes(3, "little") + bytes(4)
+        body = vp8x + chunk(b"ANMF", head + chunk(b"VP8L", b"\x2f" + bytes(9)))
+        return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+    assert photos.still_webp(anim(0, 100))[12:16] == b"VP8L"
+    assert photos.still_webp(anim(0, 50)) == b""
+    assert photos.still_webp(anim(10, 100)) == b""
 
 
 def test_書けなかったまとまりは_半分ずつ頼み直す():
@@ -196,8 +225,8 @@ def test_一部の章が書けなくても_残りで作る():
     assert [s["genre"] for s in script["shorts"]] == ["今日のポイント", "世の中"]
     assert [m["story_id"] for m in script["shorts"][1]["more"]] == ["s_a"]
     assert any("AI" in p for p in script["problems"])
-    with pytest.raises(RuntimeError):
-        digest.write_script(Half(), cands[:1], date_str="2026-12-21")          # 全部書けなければ従来の一覧
+    with pytest.raises(NonRetryable):        # 全部書けなければ従来の一覧。外側でも全部を頼み直さない
+        digest.write_script(Half(), cands[:1], date_str="2026-12-21")
 
 
 def test_本文が無い話題と_別の記事の本文が付いた話題は_見出しだけにする():
@@ -207,10 +236,66 @@ def test_本文が無い話題と_別の記事の本文が付いた話題は_見
     script = digest.write_script(_All(), cands, date_str="2026-12-21")
     assert [e["story_id"] for s in script["shorts"] for e in s["entries"]] == ["s_ok"]
     assert sorted(m["story_id"] for s in script["shorts"] for m in s["more"]) == ["s_none", "s_wrong"]
-    with pytest.raises(ValueError):
+    with pytest.raises(NonRetryable):                   # 頼み直しても本文は増えない
         digest.write_script(_All(), cands[1:], date_str="2026-12-21")
     # 英語の記事は、元の題名とも突き合わせる
     assert script_check.has_own_body("無料版 Bun 1.5 released", "The new Bun release")
+
+
+def test_一般ニュースのAIの製品の話は_AIの章で話す():
+    assert script_check.topic_kind("Claude新モデルに利用制限 批判", "world") == "ai"
+    assert script_check.topic_kind("27年度予算案 150兆円超 調整", "world") == "world"
+    assert script_check.topic_kind("人権侵害の調査", "world") == "world"
+
+
+def test_英語の語尾が違っても_同じ話の本文とみなす():
+    assert script_check.has_own_body("So Your Agent Is Testing Its Own Assumptions",
+                                     "Teams now let agents run tests on their code")
+    assert script_check.has_own_body("Best Games of the year", "This game is fun")
+    assert script_check.only_news(["新製品を発表した。", "詳細を公開した。"])
+    assert not script_check.only_news(["新製品を発表したのだ。", "価格は4,580円なのだ。"])
+    assert not script_check.has_own_body("トンネル火災 39人搬送", "陸上自衛隊の隊員が訓練中に死亡した")
+    assert not script_check.has_own_body("トンネル火災", "   ")
+
+
+def test_Yahooのまとめページは_記事ページの本文を使う():
+    from src.clients.parsers import article_html
+    page = ('<meta name="description" content="山口県のトンネルで火災。39人を搬送"/>'
+            '<a href="https://news.yahoo.co.jp/articles/' + "a" * 40 + '">記事全文を読む</a>'
+            '<div>【速報】陸上幕僚長が会見</div>')
+    assert article_html.pickup_article("https://news.yahoo.co.jp/pickup/6607109?source=rss", page) \
+        == "https://news.yahoo.co.jp/articles/" + "a" * 40
+    assert article_html.pickup_article("https://www.nhk.or.jp/x", page) == ""
+    assert article_html.meta_description(page) == "山口県のトンネルで火災。39人を搬送"
+
+
+def test_動くWebPは_動く形式として読む():
+    head = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"
+    assert photos.kind_of(head + b"\x12" + b"\x00" * 20) == "webp_anim"
+    assert photos.kind_of(head + b"\x10" + b"\x00" * 20) == "webp_pipe"
+    assert photos.kind_of(b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 20) == "webp_pipe"
+    assert photos.kind_of(head[:18]) == "webp_pipe"          # 途中で切れた画像で落ちない
+    assert photos.still_webp(head + b"\x12") == b""
+
+
+def test_動くWebPは_1コマ目を止まった絵にして使う(tmp_path):
+    """本番の ffmpeg（動く WebP を読めない版）でも使えるよう、1コマ目を組み直す。"""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg が無い")
+    made = subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=2:d=1",
+                           "-c:v", "libwebp_anim", "-loop", "0", "-f", "webp", "pipe:1"], capture_output=True)
+    if made.returncode or not made.stdout:
+        pytest.skip("動く WebP を作れない ffmpeg")
+    raw = made.stdout
+    assert photos.kind_of(raw) == "webp_anim"
+    still = photos.still_webp(raw)
+    assert photos.kind_of(still) == "webp_pipe"
+    # 止まった WebP の読み方だけで読める（本番の ffmpeg と同じ条件）
+    done = subprocess.run([ffmpeg, "-v", "error", "-f", "webp_pipe", "-i", "pipe:0", "-frames:v", "1",
+                           "-f", "mjpeg", "pipe:1"], input=still, capture_output=True)
+    assert photos.jpeg_size(done.stdout) == (640, 360)
+    assert photos.shrink(raw)[1:] == (640, 360)
 
 
 def test_章をまたいだ同じ出来事は_詳しい方だけを話す():

@@ -16,7 +16,7 @@ import pytest
 
 from src import articles as articles_mod
 from src import main as main_mod
-from src import discover, note, slack as slack_mod, weekly as weekly_mod
+from src import discover, note, short as short_mod, slack as slack_mod, weekly as weekly_mod
 from src.clients.factory import build_mock
 from src.config import load as load_config
 from src.pipeline import Run
@@ -618,6 +618,100 @@ def test_保留した朝一覧の再送tsを対象日に記録する(workspace):
     assert len(state.listed_messages["2026-09-01"]) == 1
 
 
+def _thread_replies(root):
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted((root / "slack").glob("*-thread.json"))]
+
+
+def test_動画のスレッドの見出し一覧は_送れなかった分を次回スレッドへ送る(workspace):
+    state = State()
+    state.pending = [{"thread_ts": "111.222", "blocks": [{"part": 1}], "text": "世の中"},
+                     {"kind": "post", "text": "朝の一覧", "list_date": "2026-09-01", "blocks": []}]
+
+    sent = slack_mod.flush_pending(workspace(), state)
+
+    assert sent == 1 and state.pending == []
+    assert [(r["thread_ts"], r["text"]) for r in _thread_replies(workspace.root)] == [("111.222", "世の中")]
+    posts = [json.loads(p.read_text(encoding="utf-8"))["text"]
+             for p in sorted((workspace.root / "slack").glob("*-post.json"))]
+    assert posts == ["朝の一覧"]                      # 見出し一覧はチャンネルへ出ない
+
+
+def test_届いていた見出し一覧は送り直さず_続きから送る(workspace):
+    run = workspace()
+    run.clients.slack.reply_in_thread("111.222", [], "世の中")     # 前回届いていた1通目
+    state = State()
+    state.pending = [{"thread_ts": "111.222", "blocks": [], "text": "世の中"},
+                     {"thread_ts": "111.222", "blocks": [], "text": "AI"}]
+
+    slack_mod.flush_pending(run, state)
+
+    assert [r["text"] for r in _thread_replies(workspace.root)] == ["世の中", "AI"]
+    assert state.pending == []
+
+
+def test_送れない見出し一覧は_朝の一覧を止めず_同じスレッドの後ろは追い越さない(workspace):
+    run = workspace()
+
+    def broken(thread_ts, blocks, text):
+        raise RuntimeError("thread_not_found")
+    run.clients.slack.reply_in_thread = broken
+    state = State()
+    state.pending = [{"thread_ts": "1.1", "blocks": [], "text": "世の中"},
+                     {"thread_ts": "1.1", "blocks": [], "text": "AI"},
+                     {"kind": "post", "text": "朝の一覧", "list_date": "2026-09-01", "blocks": []}]
+
+    for _ in range(slack_mod.MAX_REPLY_TRIES):
+        slack_mod.flush_pending(run, state)
+        assert "朝の一覧" not in [i.get("text") for i in state.pending]
+
+    assert state.pending == []                         # 送れないスレッドは上限で諦める
+    assert _thread_replies(workspace.root) == []
+
+
+def test_届いたか確かめられない見出し一覧は_送らず持ち越す(workspace):
+    run = workspace()
+
+    def unknown(thread_ts, text):
+        raise RuntimeError("ratelimited")
+    run.clients.slack.find_reply = unknown
+    state = State()
+    state.pending = [{"thread_ts": "1.1", "blocks": [], "text": "世の中"}]
+
+    slack_mod.flush_pending(run, state)
+
+    assert _thread_replies(workspace.root) == [] and len(state.pending) == 1
+    assert not list((workspace.root / "slack").glob("*-post.json"))     # チャンネルへも出さない
+
+
+def test_前の日に投稿先が決まる前に止まった見出し一覧も_翌朝に結び付けて送る(workspace):
+    run = workspace()
+    video = run.clients.slack.upload_files(["v.mp4"], short_mod.post_text("2026-08-31"))
+    state = State()
+    state.pending = [{"video_date": "2026-08-31", "blocks": [], "text": "前日の一覧"},
+                     {"video_date": "2026-08-30", "blocks": [], "text": "届かなかった日の一覧"}]
+
+    short_mod.recover_replies(run, state)
+
+    replies = _thread_replies(workspace.root)
+    assert [(r["thread_ts"], r["text"]) for r in replies] == [(video["ts"], "前日の一覧")]
+    assert state.pending == []
+
+
+def test_動画を投稿した直後に止まっても_次の実行が見出し一覧を送る(workspace):
+    first = State()
+    main_mod.run_morning(workspace(video=True), first)
+    sent_before = len(_thread_replies(workspace.root))
+    # 投稿の直後に止まった状態: 送る予定だけが残り、投稿先はまだ結び付いていない
+    state = State()
+    state.pending = [{"video_date": "2026-09-01", "blocks": [], "text": "未送の一覧"}]
+
+    main_mod.run_morning(workspace(video=True), state)
+
+    replies = _thread_replies(workspace.root)
+    assert len(replies) >= sent_before and [r["text"] for r in replies].count("未送の一覧") == 1
+    assert state.pending == []
+
+
 def test_分割一覧は途中の投稿失敗後に後続を追い越さない(workspace):
     state = State()
     slack_mod.post_list(
@@ -1087,6 +1181,10 @@ def test_途中のまとまりが失敗しても残りは続き_失敗分だけ�
 def test_写真集は一覧に1行だけ出て_記事化すると写真のページになる(workspace):
     state = State()
     run = workspace()
+    # 本番の写真集（Reddit）は止めているので、試験用の素材で写真集の作りを確かめる
+    run.config.data["sources"].append({"id": "r_mechkeyboards", "type": "gallery",
+                                       "url": "https://example.invalid/r_mechkeyboards.rss",
+                                       "category": "keyboard"})
     result = main_mod.run_morning(run, state)
     galleries = [s for s in state.all_stories() if s.kind == "gallery"]
     assert len(galleries) == 1 and galleries[0].status == "listed"

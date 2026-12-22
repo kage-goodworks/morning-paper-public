@@ -149,6 +149,43 @@ _META_IMAGE = re.compile(
     re.I)
 
 
+_YAHOO_PICKUP = re.compile(r"^https://news\.yahoo\.co\.jp/pickup/\d+")
+#: 「記事全文を読む」のリンク。ページには関連記事・速報の記事も並ぶので、このリンクだけを使う
+_YAHOO_ARTICLE = re.compile(
+    r"""<a\s[^>]*?href=["'](https://news\.yahoo\.co\.jp/articles/[0-9a-f]{40})[^"']*["'][^>]*>"""
+    r"""(?:(?!</a>).){0,600}?記事全文を読む""", re.S)
+_META = re.compile(r"<meta\s[^>]*>", re.I)
+_ATTR = re.compile(r"""([a-zA-Z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def is_pickup(url: str) -> bool:
+    """Yahoo!ニュースのまとめ（pickup）ページか。純粋関数。"""
+    return bool(_YAHOO_PICKUP.match(url or ""))
+
+
+def pickup_article(url: str, html: str) -> str:
+    """Yahoo!ニュースのまとめ（pickup）ページなら、本文のある記事ページの URL。純粋関数。
+
+    まとめページ自体には本文が無く、そのまま抜くと、ページに並ぶ別の事件の速報を
+    本文として拾う（2026-12-21、トンネル火災の話題に自衛隊の事件の本文が付いた）。
+    """
+    if not _YAHOO_PICKUP.match(url or ""):
+        return ""
+    found = _YAHOO_ARTICLE.search(html or "")
+    return found.group(1) if found else ""
+
+
+def meta_description(html: str) -> str:
+    """ページの要約文（description）。純粋関数。"""
+    for tag in _META.findall(html or ""):
+        attrs = {k.lower(): a or b for k, a, b in _ATTR.findall(tag)}
+        if (attrs.get("name") or attrs.get("property") or "").lower() in ("description", "og:description"):
+            text = (attrs.get("content") or "").replace("&amp;", "&").replace("&quot;", '"').strip()
+            if text:
+                return text
+    return ""
+
+
 def representative_image(html: str) -> str:
     """記事の代表画像のURL。`og:image`（無ければ `twitter:image`）。純粋関数。
 

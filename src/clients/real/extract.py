@@ -51,6 +51,22 @@ class RealTrafilatura:
 
     def extract(self, article: Article) -> ExtractResult:
         html = http.fetch_text(article.url, timeout=20.0)
+        inner = article_html.pickup_article(article.url, html)
+        if inner or article_html.is_pickup(article.url):
+            # まとめページは本文を持たない。記事ページから取り、だめなら要約文だけを使う
+            summary = article_html.meta_description(html)
+            try:
+                # 転送のたびに行き先を確かめる取り方で取る
+                body, links = (_to_markdown(http.decode_text(http.fetch_public(inner, accept="text/html",
+                                                                              timeout=20.0)))
+                               if inner else ("", []))
+            except Exception:  # noqa: BLE001
+                body, links = "", []
+            body = body or summary
+            if not body:
+                return ExtractResult(ok=False)
+            return ExtractResult(ok=True, body_md=body, extracted_by=self.name, outbound_links=links,
+                                 image_url=article_html.representative_image(html))
         body, links = _to_markdown(html)
         if not body:
             return ExtractResult(ok=False)

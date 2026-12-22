@@ -81,6 +81,9 @@ def extract_one(run: Run, article: Article,
             if result.image_url and safety.is_fetchable(result.image_url):
                 article.image_url = result.image_url
             return article
+        if stage.name == "trafilatura" and article_html.is_pickup(article.url):
+            # まとめページは、ほかの手段で読むと別の事件の速報を本文にする。見出しだけにする
+            break
 
     article.extracted_by = "none"
     article.errors.append("extract_failed")

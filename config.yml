@@ -231,7 +231,9 @@ sources:
   - { id: wobkey,          type: rss, url: "https://www.wobkey.com/collections/all.atom",                category: keyboard, fulltext: false }
   # 個人の投稿は「写真集」型（type: gallery）。1件ずつ一覧に流さず、その日の
   # 上位を写真集として1行にまとめ、記事化すると1ページに写真が並ぶ
-  - { id: r_mechkeyboards, type: gallery, url: "https://www.reddit.com/r/MechanicalKeyboards/top/.rss?t=day", category: keyboard }
+  # Reddit はログインしないと読めなくなった（2026-12、RSS も JSON も 404・403・ログインへの転送）。
+  # アカウントを作らない方針のため止めている
+  # - { id: r_mechkeyboards, type: gallery, url: "https://www.reddit.com/r/MechanicalKeyboards/top/.rss?t=day", category: keyboard }
 
   # --- 学習・キャリア -------------------------------------------------------
   - { id: stackoverflow,   type: rss, url: "https://stackoverflow.blog/feed/",                           category: career,   fulltext: false }

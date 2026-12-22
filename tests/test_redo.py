@@ -303,6 +303,10 @@ def test_公開ログでは失敗理由から中身を落とす():
     # API のエラーコードは残す（原因が分かるように）。日本語の中身は落とす
     assert log_reason("Slack files.completeUploadExternal: not_in_channel",
                       public=True) == "Slack files.completeUploadExternal: not_in_channel"
+    # 相手のサーバーが返した本文は公開のログに載せない
+    assert log_reason("HTTP 404 Not Found 2026-12-21T19:43:00Z <https://x.invalid/> Not Found",
+                      public=True) == "HTTP 404"
+    assert log_reason("HTTP 404 Not Found server: privateidentifier rest", public=True) == "HTTP 404"
     assert log_reason("Slack chat.postMessage: 記事の題名", public=True) == "Slack chat.postMessage"
 
 

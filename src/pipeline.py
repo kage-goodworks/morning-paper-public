@@ -36,6 +36,11 @@ def log_reason(reason: str, *, public: bool | None = None) -> str:
         return reason
     parts = re.split(r"[:：（(]", reason, maxsplit=1)
     head = parts[0].strip()[:60]
+    # 「HTTP 404 Not Found <相手の返した本文>」は状態コードまでにする。返された本文は
+    # 相手のサーバーが書いた文なので、公開のログに載せない
+    status = re.match(r"(.*?HTTP \d{3})\b", head)
+    if status:
+        return status.group(1)
     # 見出しだけだと原因が分からない（2026-10-31、Slack の送信失敗が4回とも
     # 「Slack files.completeUploadExternal」としか出なかった）。続きが API の
     # エラーコード（英小文字と _ だけ。個人の情報を含まない）なら添える

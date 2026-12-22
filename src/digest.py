@@ -16,6 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from .retry import NonRetryable
 from . import script_check
 from . import visuals as visuals_mod
 from .short import (MAX_SENTENCE_LENGTH, Candidate, _entry, _rows, _said, _say, _source, _titles,
@@ -35,7 +36,10 @@ CHAPTERS = [
 #: Gemini に1回で渡す話題の数。1件の台本は400トークンほど
 BATCH = 15
 #: 書き直させる回数の上限（1まとまりにつき）
-MAX_REWRITES = 1
+MAX_REWRITES = 2
+
+#: 中身の無い話の指摘の目印
+EMPTY = "中身が無い"
 
 #: 価格を必ず言う章（商品とゲーム）
 PRICED = ("life", "hobby")
@@ -195,11 +199,13 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
             problems.append(f"{sid}: 数字 {'・'.join(dict.fromkeys(odd))} が題名と本文に無い")
         said = split_sentences(part["speech"])
         if script_check.only_news(said):
-            problems.append(f"{sid}: 「発表した・公開した」だけで中身が無い。何ができるか・何が分かったか・"
+            problems.append(f"{sid}: 「発表した・公開した」だけで{EMPTY}。何ができるか・何が分かったか・"
                             "結論を本文から言う")
         cost = script_check.prices(_source(cand)) if chapter_of(cand) in PRICED else []
-        if cost and not script_check.prices(part["speech"] + " " + part["number"]):
-            problems.append(f"{sid}: 本文にある価格（{cost[0]}）を speech と number で言う")
+        number = grounded_number(part["number"], [cand])
+        if cost and not (script_check.same_price(part["speech"], _source(cand))
+                         and script_check.same_price(number, _source(cand))):
+            problems.append(f"{sid}: 本文にある価格（{cost[0]}）を speech で言い、number にも入れる")
         if len(said) < least:
             problems.append(f"{sid}: {size} なのに speech が{len(said)}文しか無い。{least}文にする")
         if any(len(x) > MAX_SENTENCE_LENGTH for x in said):
@@ -213,7 +219,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
                                             "caption", "keys", "visuals")},
                     "kind": "item", "story_id": sid, "size": size, "score": score,
                     "mine": item.get("mine") is True, "image": cand.image_url,
-                    "number": grounded_number(part["number"], [cand]),
+                    "number": number,
                     "point": _point(item.get("point"), cand),
                     "entry": _entry({**item, "story_id": sid, "score": score}, part["caption"])})
     skipped = {str(x) for x in _rows(data.get("skip"))}
@@ -235,6 +241,8 @@ def write_batch(llm, genre: str, cands: list[Candidate], *, date_str: str, profi
     if topics:
         prompt += "\n\n--- TOPICS（既にある主題名） ---\n" + "、".join(topics)
     kept: dict[str, dict] = {}
+    faults: dict[str, int] = {}
+    empty: dict[str, bool] = {}
     left: list[str] = []
     ask, model = prompt, ""
     for turn in range(1 + MAX_REWRITES):
@@ -249,14 +257,21 @@ def write_batch(llm, genre: str, cands: list[Candidate], *, date_str: str, profi
                 raise                       # 1回目から書けないときは、呼び出し側のやり直しに任せる
             break
         model = str(getattr(llm, "last_model", "") or "")
-        kept.update({p["story_id"]: p for p in items})
+        for p in items:                     # 指摘が前の版より増えた話題は、前の版を使う
+            sid = p["story_id"]
+            count = sum(x.startswith(f"{sid}:") for x in problems)
+            if sid not in kept or count <= faults.get(sid, 0):
+                kept[sid], faults[sid] = p, count
+                empty[sid] = any(x.startswith(f"{sid}:") and EMPTY in x for x in problems)
         left = problems
         if not problems:
             break
         ask = (prompt + "\n\n--- 前回の台本 ---\n" + raw + "\n\n--- 直す所 ---\n"
                + "\n".join(f"- {p}" for p in problems[:30])
                + "\n\n直す所だけを直し、ほかはそのまま、台本の JSON 全体をもう一度返してください。")
-    return {"items": list(kept.values()), "problems": left, "model": model}
+    # 書き直しても「発表した」だけの話は、話す中身が無いので見出しだけにする
+    return {"items": [p for sid, p in kept.items() if not empty.get(sid)], "problems": left,
+            "model": model}
 
 
 def seconds_of(part: dict) -> float:
@@ -380,7 +395,7 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
     # 本文が無い・別の記事の本文が付いた話題は、話す中身が無いので見出しだけにする
     batches = plan([c for c in cands if script_check.has_own_body(_titles(c), c.excerpt)])
     if not batches:
-        raise ValueError("本文のある話題が無い")
+        raise NonRetryable("本文のある話題が無い")
 
     def work(batch) -> dict:
         genre, rows = batch
@@ -408,7 +423,9 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
                                   "problems": [p for r in pair for p in r["problems"]],
                                   "model": next((r["model"] for r in pair if r["model"]), "")}
     if not any(r["items"] for r in results):
-        raise next((r["error"] for r in results if r.get("error")), ValueError("台本に話題が無い"))
+        # 半分ずつの頼み直しまで済んでいる。外側の再試行でもう一度全部を頼まない
+        cause = next((r["error"] for r in results if r.get("error")), None)
+        raise NonRetryable(f"台本を書けなかった（{type(cause).__name__ if cause else '話題が無い'}）")
     items = [(genre, p) for (genre, _), r in zip(batches, results) for p in r["items"]]
     problems = [p for r in results for p in r["problems"]]
     if len(items) > 1 and (until is None or time.monotonic() < until):

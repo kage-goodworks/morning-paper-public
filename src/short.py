@@ -1077,6 +1077,35 @@ def time_limits(config, now: float, *, began: float | None) -> tuple[float, floa
     return last, stop
 
 
+def recover_replies(run, state) -> None:
+    """投稿先が決まる前に止まった日の見出し一覧を、投稿済みの動画に結び付けて送る。
+
+    動画が見つからない日の分は、動画が届かなかったので消す。履歴を確かめられないときは残す。
+    """
+    from . import slack as slack_io
+
+    for day in dict.fromkeys(i["video_date"] for i in state.pending
+                             if i.get("video_date") and not i.get("thread_ts")):
+        finder = getattr(run.clients.slack, "find_message", None)
+        try:
+            found = finder(post_text(day)) if finder is not None else None
+        except Exception:  # noqa: BLE001 - 確かめられない日は次の実行へ
+            continue
+        if found and found.get("ts"):
+            attach_replies(state, day, found["ts"])
+            slack_io.send_replies(run, state, found["ts"])
+        else:
+            state.pending = [i for i in state.pending if not (i.get("video_date") == day
+                                                              and not i.get("thread_ts"))]
+
+
+def attach_replies(state, date_str: str, thread_ts: str) -> None:
+    """その日の動画の見出し一覧（送る予定）に、投稿先のスレッドを結び付ける。"""
+    for item in state.pending:
+        if item.get("video_date") == date_str and not item.get("thread_ts") and thread_ts:
+            item["thread_ts"] = thread_ts
+
+
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
               labels: dict[str, str]) -> list[dict]:
     """朝の処理の最後に、動画を作って一覧のチャンネルへ1通で出す。知識ノートも積む。
@@ -1092,6 +1121,7 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
 
     config = run.config
     text = post_text(run.date_str)
+    recover_replies(run, state)
     existing = slack_io.already_posted(run, text)
     if existing:
         run.note_status("動画: 今日の分はすでに投稿済みです")
@@ -1189,24 +1219,28 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
     if video is None:
         return []
     times = timetable(made)
+    # 投稿の前に、見出し一覧を「送る予定」として残す。投稿の直後に止まっても、
+    # 次の実行が投稿済みの動画を見つけて、残りを送る
+    state.pending.extend({"video_date": run.date_str, "blocks": blocks, "text": title}
+                         for title, blocks in list_messages(script, cands, times=times))
+    run.save_point("動画の見出し一覧（送る予定）")
     posted = run.guarded(
         slack_io.idempotent(run, text, lambda: run.clients.slack.upload_files(
             [str(video)], text)),
         target="Slack（動画の投稿）", impact="今日は動画の代わりに一覧を出します",
         default=None, status="動画: 投稿できませんでした")
     if not posted:
-        return []
+        return []                   # 届いたかどうか分からない。残した一覧は次の実行が確かめる
     told = sum(len(shorts[n - 1]["entries"]) for n in made)
     minutes = sum(v["seconds"] for v in made.values()) / 60
     run.note_status(f"動画: {told}件を約{minutes:.0f}分の1本にまとめて投稿しました"
                     f"（見出しだけ {count_stories(script) - told}件）")
     if posted.get("ts"):            # ts が無いとスレッドではなくチャンネルに出てしまう
-        for title, blocks in list_messages(script, cands, times=times):
-            run.guarded(lambda b=blocks, t=title: run.clients.slack.reply_in_thread(
-                            posted["ts"], b, t),
-                        target="Slack（見出しの一覧）", impact="動画のスレッドに見出しが並びません",
-                        default=None, status="動画: 見出しの一覧を出せませんでした")
+        attach_replies(state, run.date_str, posted["ts"])
+        run.save_point("動画の投稿")
+        slack_io.send_replies(run, state, posted["ts"])
     else:
+        state.pending = [i for i in state.pending if i.get("video_date") != run.date_str]
         run.note_status("動画: 投稿の場所が分からず、見出しの一覧を出せませんでした")
     if knowledge.enabled(config):
         shown = {**script, "shorts": [shorts[n - 1] for n in sorted(made)]}    # 作れた章だけ

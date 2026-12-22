@@ -154,6 +154,23 @@ class RealSlackClient:
                 break
         return None
 
+    def find_reply(self, thread_ts: str, text: str) -> dict | None:
+        """スレッドの返信から、同じ本文のものを探す（channels:history と同じ権限）。"""
+        cursor = ""
+        for _ in range(5):                      # 200件 × 5 まで
+            payload = {"channel": self.channel, "ts": thread_ts, "limit": "200"}
+            if cursor:
+                payload["cursor"] = cursor
+            result = self._call("conversations.replies", payload, form=True)
+            for message in result.get("messages") or []:
+                if str(message.get("ts")) != thread_ts and text_key(str(message.get("text") or "")) == text_key(text):
+                    ts = str(message.get("ts") or "")
+                    return {"ts": ts, "permalink": self._permalink(ts)}
+            cursor = ((result.get("response_metadata") or {}).get("next_cursor") or "")
+            if not cursor:
+                return None
+        raise RuntimeError("返信が多すぎて確かめきれない")
+
     def notify_failure(self, report: str) -> dict:
         return self.post_message(
             [{"type": "section", "text": {"type": "mrkdwn", "text": report}}],

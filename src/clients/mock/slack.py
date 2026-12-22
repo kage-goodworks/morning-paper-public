@@ -34,6 +34,13 @@ class MockSlackClient:
         return {"ok": True, "ts": ts, "channel": "C_MOCK",
                 "permalink": permalink, "_path": str(path)}
 
+    def find_reply(self, thread_ts: str, text: str) -> dict | None:
+        for path in sorted(self.dir.glob("*-thread.json")) if self.dir.exists() else []:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if entry.get("thread_ts") == thread_ts and entry.get("text") == text:
+                return {"ts": thread_ts, "permalink": ""}
+        return None
+
     def find_message(self, text: str, *, within_hours: float = 36.0,
                      channel: str | None = None) -> dict | None:
         path = self.dir / "_history.jsonl"

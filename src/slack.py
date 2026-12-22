@@ -117,13 +117,61 @@ def remember_list_message(state: State, list_date: str | None,
         messages.append(ts)
 
 
+def send_reply(run: Run, item: dict) -> bool:
+    """動画のスレッドへ見出し一覧の1通を送る。送れた（前に届いていた）ら True。
+
+    再試行はしない。応答だけ落ちた返信を送り直すと、同じ一覧が2通並ぶため。
+    送れなかった分は state.pending に残り、次の実行が、届いていないことを確かめてから送る。
+    """
+    slack = run.clients.slack
+    finder = getattr(slack, "find_reply", None)
+    item["tries"] = int(item.get("tries") or 0) + 1
+    if finder is not None:          # 前の実行で届いていた（応答だけ落ちた・直後に止まった）分は送らない
+        try:
+            if finder(item["thread_ts"], item.get("text") or ""):
+                return True
+        except Exception as exc:  # noqa: BLE001
+            # 確かめられないまま送ると、届いていた分が2通並ぶ。次の実行へ持ち越す
+            run.note_status(f"動画: 見出しの一覧が届いたか確かめられず、次の実行へ持ち越しました"
+                            f"（{type(exc).__name__}）")
+            return False
+    try:
+        slack.reply_in_thread(item["thread_ts"], item.get("blocks") or [], item.get("text") or "")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        run.note_status(f"動画: 見出しの一覧を送れず、次の実行へ持ち越しました（{type(exc).__name__}）")
+        return False
+
+
+#: 見出し一覧を送り直す回数の上限（親の投稿が消えたときなどに、いつまでも残さない）
+MAX_REPLY_TRIES = 3
+
+
+def send_replies(run: Run, state: State, thread_ts: str) -> None:
+    """`thread_ts` のスレッドへ送る予定の見出し一覧を、順に送る。1通ごとに記録を残す。"""
+    for item in [i for i in state.pending if i.get("thread_ts") == thread_ts]:
+        if not send_reply(run, item):
+            if item["tries"] >= MAX_REPLY_TRIES:
+                state.pending = [i for i in state.pending if i.get("thread_ts") != thread_ts]
+            run.save_point("動画の見出し一覧")
+            return                  # 同じスレッドの中では順番を保つ
+        state.pending.remove(item)
+        run.save_point("動画の見出し一覧")
+
+
 def flush_pending(run: Run, state: State) -> int:
     """前回送れなかった分をまとめて送る。"""
     if not state.pending:
         return 0
+    # 動画のスレッドの見出し一覧は、朝の一覧の保留分とは別に送る（どちらかが送れなくても
+    # もう一方を止めない）。投稿先がまだ決まっていない分は、動画の処理が受け持つ
+    for thread in dict.fromkeys(i["thread_ts"] for i in state.pending if i.get("thread_ts")):
+        send_replies(run, state, thread)
+    replies = [i for i in state.pending if i.get("video_date") or i.get("thread_ts")]
+    pending = [i for i in state.pending if not (i.get("video_date") or i.get("thread_ts"))]
     sent = 0
     remaining: list[dict] = []
-    for index, item in enumerate(state.pending):
+    for index, item in enumerate(pending):
         existing = already_posted(run, item.get("text") or "")
         if existing:
             # 前回、投稿は届いていたのに応答だけ落ちていた。送り直さない
@@ -138,12 +186,12 @@ def flush_pending(run: Run, state: State) -> int:
                 default=None, status=None)
         if result is None:
             # ここでも追い越しを許さず、元のメッセージ順を保つ。
-            remaining.extend(state.pending[index:])
+            remaining.extend(pending[index:])
             break
         else:
             sent += 1
             remember_list_message(state, item.get("list_date"), result)
-    state.pending = remaining
+    state.pending = remaining + replies
     if sent:
         run.note_status(f"Slack: 保留していた{sent}件を送信しました")
     return sent

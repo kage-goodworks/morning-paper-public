@@ -119,7 +119,23 @@ def has_own_body(titles: str, body: str) -> bool:
     （2026-12-21、トンネル火災の話題に自衛隊の事件の本文が付いた）。
     題名と重なる語が1つも無い本文は、その話題のものとみなさない。
     """
-    return bool(_words(titles) & _words(body))
+    if not (body or "").strip():
+        return False
+    return bool(_stems(titles) & _stems(body))
+
+
+def _stems(text: str) -> set[str]:
+    """`_words` の英語の語を、語尾（s・ing・ed）を落とした形にそろえる。
+
+    英語の題名「Agent Is Testing Its Own Assumptions」と本文の「agents」「tests」が
+    別の語になり、本文のある話題が見出しだけになっていた（2026-12-22）。
+    """
+    out: set[str] = set()
+    for w in _words(text):
+        out.add(w)
+        if w.isascii() and len(w) > 4:
+            out |= {w[:-len(end)] for end in ("s", "es", "ing", "ed", "d") if w.endswith(end)}
+    return out
 
 
 #: 価格の書き方（円・ドル）
@@ -127,7 +143,7 @@ _PRICE = re.compile(r"(?:[$＄]\s?[0-9][0-9,.]*|[0-9][0-9,.]*\s?(?:万|千)?\s?(
 
 #: 「何かが出た」とだけ言う文の終わり方
 _ONLY_NEWS = re.compile(r"(?:発表|公開|紹介|開始|発売|登場|決定|配信|リリース|掲載|開催|追加|解説)"
-                        r"(?:し|され)?た(?:の|ん)?だ$|(?:記事|レポート|特集|連載|資料)(?:な)?のだ$")
+                        r"(?:し|され)?た(?:(?:の|ん)?だ)?$|(?:記事|レポート|特集|連載|資料)(?:な(?:の|ん)?)?だ$")
 
 
 def prices(text: str) -> list[str]:
@@ -135,13 +151,32 @@ def prices(text: str) -> list[str]:
     return [m.group(0).replace(" ", "") for m in _PRICE.finditer(text or "")]
 
 
+def same_price(text: str, source: str) -> bool:
+    """`text` に、`source` にあるのと同じ金額があるか（「4,580円」と「4580円」は同じ）。純粋関数。"""
+    def norm(p: str) -> str:
+        return p.replace(",", "").replace("，", "").replace("＄", "$")
+    return bool({norm(p) for p in prices(text)} & {norm(p) for p in prices(source)})
+
+
 def only_news(sentences: list[str]) -> bool:
-    """どの文も「〜を発表したのだ」のように、出来事の名前だけで中身が無いか。純粋関数。"""
-    return bool(sentences) and all(_ONLY_NEWS.search(s.rstrip("。！!")) for s in sentences)
+    """どの文も「〜を発表したのだ」のように、出来事の名前だけで中身が無いか。純粋関数。
+
+    数字（価格・日付・性能）を言っている文は中身がある。
+    """
+    return bool(sentences) and all(_ONLY_NEWS.search(s.rstrip("。！!")) and not re.search(r"[0-9０-９]", s)
+                                   for s in sentences)
+
+
+#: AI の製品・会社の名前。一般ニュースの題名にあれば AI の話題とする（2026-12-22、
+#: Yahoo! の「Claude新モデルに利用制限」が世の中の章の先頭に来た）
+_AI_NAMES = re.compile(r"Claude|ChatGPT|OpenAI|Anthropic|Gemini|Copilot|生成AI|クロード|チャットGPT",
+                       re.I)
 
 
 def topic_kind(title: str, code: str = "", category: str = "") -> str:
     """話題の分野（world / hobby / security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
+    if code == "world" and _AI_NAMES.search(title):
+        return "ai"                         # 一般ニュースに載った Claude などの話は AI の章で話す
     if code in ("world", "hobby"):          # 「人権侵害」などを IT の話題に混ぜない
         return code
     if _SECURITY.search(title):
