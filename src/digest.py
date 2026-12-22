@@ -36,10 +36,13 @@ CHAPTERS = [
 BATCH = 15
 #: 書き直させる回数の上限（1まとまりにつき）
 MAX_REWRITES = 1
+
+#: 価格を必ず言う章（商品とゲーム）
+PRICED = ("life", "hobby")
 #: 同時に頼む数
 PARALLEL = 3
 #: 大きさごとの文の数。(下限, 上限)
-SIZES = {"big": (3, 4), "normal": (2, 3), "small": (1, 2)}
+SIZES = {"big": (3, 4), "normal": (2, 3), "small": (2, 2)}
 #: 読み上げの速さの目安（字/秒）。動画の長さの見積りに使う
 CHARS_PER_SECOND = 7.0
 
@@ -80,9 +83,14 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         f"【mine】PROFILE にある道具・仕事・制作・趣味そのものの話題だけ true（この一覧では多くて{max(1, len(cands) // 5)}件）。"
         "true なら最後の文で、見る人にどう関わるかを具体的に言う（例: 「朝の自動処理にも使えそうなのだ。」）。"
         "「参考になる」「大切なのだ」のような、どの話題にも言える結び方はしない。false の話題では見る人に触れない。",
-        "【speech】読み上げ。big は3〜4文、normal は2文、small は1文。何が起きたか → 具体的な中身"
+        "【speech】読み上げ。big は3〜4文、normal は2〜3文、small は2文。何が起きたか → 具体的な中身"
         "（数字・名前・いつから）→ だから何が変わるか、の順。背景を知らない人にも分かるよう、"
         "専門用語はやさしく言い換える。題名のくり返しだけで終わらせない。",
+        "【結果まで言う】「〜を発表したのだ」「〜の記事なのだ」「〜を解説したのだ」で終わらせない。"
+        "何ができるようになったか、何が分かったか、結論・数字・誰に何が変わるかを、本文から必ず言う。"
+        "調査・検証・レビュー・解説の記事なら、その結果や結論を言う。",
+        "【価格】商品・ゲーム・ソフト・サービスの話題で、本文に価格（円・ドル）があれば、speech で必ず言い、"
+        "number にも入れる（例: 「4,580円」。セールなら値下げ後の価格）。無料なら「無料」と言う。",
         f"【1文の長さ】どの文も15〜32字（長くても{MAX_SENTENCE_LENGTH}字）。長くなるなら2文に分ける。",
         "【ずんだもん口調】語尾は「〜のだ」「〜なのだ」。事件・事故・災害・訃報では、ふざけず淡々と。"
         "事実・数字・固有名詞は渡した本文どおり。誇張しない。推測は書かない。本文から分からない"
@@ -186,6 +194,12 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
         if odd:
             problems.append(f"{sid}: 数字 {'・'.join(dict.fromkeys(odd))} が題名と本文に無い")
         said = split_sentences(part["speech"])
+        if script_check.only_news(said):
+            problems.append(f"{sid}: 「発表した・公開した」だけで中身が無い。何ができるか・何が分かったか・"
+                            "結論を本文から言う")
+        cost = script_check.prices(_source(cand)) if chapter_of(cand) in PRICED else []
+        if cost and not script_check.prices(part["speech"] + " " + part["number"]):
+            problems.append(f"{sid}: 本文にある価格（{cost[0]}）を speech と number で言う")
         if len(said) < least:
             problems.append(f"{sid}: {size} なのに speech が{len(said)}文しか無い。{least}文にする")
         if any(len(x) > MAX_SENTENCE_LENGTH for x in said):
@@ -381,6 +395,18 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
 
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         results = list(pool.map(work, batches))
+        # 書けなかったまとまりは、半分ずつに分けて1回だけ頼み直す（混雑や、長い返事が崩れた日）
+        again = [i for i, r in enumerate(results) if r.get("error") and len(batches[i][1]) > 1]
+        if again and (until is None or time.monotonic() < until):
+            halves = [(batches[i][0], half) for i in again
+                      for half in (batches[i][1][::2], batches[i][1][1::2])]
+            redone = list(pool.map(work, halves))
+            for k, i in enumerate(again):
+                pair = redone[2 * k:2 * k + 2]
+                if any(r["items"] for r in pair):
+                    results[i] = {"items": [p for r in pair for p in r["items"]],
+                                  "problems": [p for r in pair for p in r["problems"]],
+                                  "model": next((r["model"] for r in pair if r["model"]), "")}
     if not any(r["items"] for r in results):
         raise next((r["error"] for r in results if r.get("error")), ValueError("台本に話題が無い"))
     items = [(genre, p) for (genre, _), r in zip(batches, results) for p in r["items"]]

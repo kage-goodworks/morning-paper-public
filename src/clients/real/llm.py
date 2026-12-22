@@ -36,6 +36,8 @@ TRUNCATED = "出力が途中で切れました"
 #: 途中で切れた出力を使わない用途（記事・週次レビュー）。見出しは番号で突き合わせ、
 #: 返った分だけ使えるので対象外
 WHOLE_OUTPUT = ("write", "weekly", "short")
+#: JSON だけを返させる用途
+JSON_OUTPUT = ("short",)
 GEMINI_ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models/"
                    "{model}:generateContent")
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -250,6 +252,9 @@ class RealGemini:
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {
                     "maxOutputTokens": MAX_TOKENS.get(purpose, 8000),
+                    # 動画の台本は JSON で受け取る。形式を指定しないと、引用符の閉じ忘れなどで
+                    # 読めない返事が来て、章がまるごと抜けた（2026-12-22 セキュリティの章）
+                    **({"responseMimeType": "application/json"} if purpose in JSON_OUTPUT else {}),
                 },
             },
             headers={"x-goog-api-key": key},

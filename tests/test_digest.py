@@ -119,6 +119,43 @@ def test_重なった組は1つにまとめる():
     assert digest.same_events(Groups(), items) == [["a", "b", "c"]]
 
 
+def test_導入だけの話は書き直させ_商品の価格は必ず言わせる():
+    cands = [_cand("s_1", "Geminiの新版", excerpt="Geminiの新版の話題。速度が2倍になった"),
+             _cand("s_2", "ドックの話題", code="gadget", excerpt="Geminiの話題。価格は4,580円"),
+             _cand("s_3", "予算の話題", code="world", excerpt="Geminiの話題。150兆円規模")]
+    problems = []
+    digest.parse_items(_raw(
+        _item("s_1", speech="ジェミニの新版を発表したのだ。解説記事なのだ。", caption="Geminiの新版を発表したのだ。解説記事なのだ。"),
+        _item("s_2"), _item("s_3")), cands, problems)
+    assert any(p.startswith("s_1:") and "中身が無い" in p for p in problems)
+    assert any(p.startswith("s_2:") and "4,580円" in p for p in problems)
+    assert not any(p.startswith("s_3:") for p in problems)          # 世の中の金額までは求めない
+    problems = []
+    digest.parse_items(_raw(_item("s_2", number="4,580円")), cands[1:2], problems)
+    assert not problems
+    assert script_check.prices("$19.99 と 1万円、12,800円") == ["$19.99", "1万円", "12,800円"]
+
+
+def test_書けなかったまとまりは_半分ずつ頼み直す():
+    import re
+
+    class Flaky(_All):
+        def __init__(self):
+            self.sizes = []
+
+        def complete(self, prompt, purpose):
+            ids = re.findall(r"^(s_\w+) \[", prompt, re.M)
+            self.sizes.append(len(ids))
+            if len(ids) > 3:
+                raise ValueError("長い返事が崩れた")
+            return super().complete(prompt, purpose)
+
+    llm = Flaky()
+    script = digest.write_script(llm, [_cand(f"s_{i}") for i in range(6)], date_str="2026-12-22")
+    assert sorted(e["story_id"] for s in script["shorts"] for e in s["entries"]) == [f"s_{i}" for i in range(6)]
+    assert sorted(llm.sizes) == [0, 3, 3, 6] and not script["problems"]
+
+
 def test_書き直しで消えた話題は前の台本の分を使い_書き直しは決めた回数まで():
     cands = [_cand("s_1"), _cand("s_2")]
     llm = _Writer(_raw(_item("s_1", size="big"), _item("s_2")), _raw(_item("s_1", headline="直した/見出し")))

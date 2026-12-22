@@ -122,6 +122,24 @@ def has_own_body(titles: str, body: str) -> bool:
     return bool(_words(titles) & _words(body))
 
 
+#: 価格の書き方（円・ドル）
+_PRICE = re.compile(r"(?:[$＄]\s?[0-9][0-9,.]*|[0-9][0-9,.]*\s?(?:万|千)?\s?(?:円|ドル))")
+
+#: 「何かが出た」とだけ言う文の終わり方
+_ONLY_NEWS = re.compile(r"(?:発表|公開|紹介|開始|発売|登場|決定|配信|リリース|掲載|開催|追加|解説)"
+                        r"(?:し|され)?た(?:の|ん)?だ$|(?:記事|レポート|特集|連載|資料)(?:な)?のだ$")
+
+
+def prices(text: str) -> list[str]:
+    """文中の価格。純粋関数。"""
+    return [m.group(0).replace(" ", "") for m in _PRICE.finditer(text or "")]
+
+
+def only_news(sentences: list[str]) -> bool:
+    """どの文も「〜を発表したのだ」のように、出来事の名前だけで中身が無いか。純粋関数。"""
+    return bool(sentences) and all(_ONLY_NEWS.search(s.rstrip("。！!")) for s in sentences)
+
+
 def topic_kind(title: str, code: str = "", category: str = "") -> str:
     """話題の分野（world / hobby / security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
     if code in ("world", "hobby"):          # 「人権侵害」などを IT の話題に混ぜない
