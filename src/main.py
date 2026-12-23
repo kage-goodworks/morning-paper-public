@@ -13,12 +13,13 @@ from time import monotonic
 from time import sleep as real_sleep
 from typing import Any
 
-from . import blocks, collect, discover, extract, knowledge, note, organize, reactions, short
+from . import blocks, collect, discover, extract, interest, knowledge, note, organize, reactions, short
 from . import slack as slack_io
 from . import vault
 from .pipeline import Run
 from .retry import NO_SLEEP
 from .state import State, save
+from .write import reader_profile
 
 
 def run_morning(run: Run, state: State) -> dict[str, Any]:
@@ -93,6 +94,16 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     gallery_items = [a for a in articles if a.kind == "gallery"]
     articles = [a for a in articles if a.kind != "gallery"]
 
+    # 趣味の分野は、新しい順ではなく本人の好みで選ぶ（2026-12-23）。本文を取る前に減らす
+    # 期限切れの繰り越しは、選別の枠を使わないように先に落とす
+    carryover, expired = organize.expire(
+        state.carryover_stories(), today=run.date_str,
+        carryover_days=int(config.get("limits.carryover_days", 7)))
+    if expired:
+        run.note_status(f"繰り越し: 期限切れの{expired}件を候補から外しました")
+    articles, unwanted = interest.select(run, articles, carryover, profile=reader_profile(config))
+    carryover = [s for s in carryover if s.id not in unwanted]
+
     # 5. 本文取得（4段のフォールバック）
     started = monotonic()
     articles = extract.extract_all(run, articles)
@@ -123,11 +134,6 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     # 9. 話題への統合（AC-7〜AC-10）
     #    期限切れの繰り越しは**統合の前に**落とす。統合の後に落とすと、
     #    期限切れの話題へまとめられた今日の新着まで一緒に消える。
-    carryover, expired = organize.expire(
-        state.carryover_stories(), today=run.date_str,
-        carryover_days=int(config.get("limits.carryover_days", 7)))
-    if expired:
-        run.note_status(f"繰り越し: 期限切れの{expired}件を候補から外しました")
 
     stories, merged = organize.build_stories(
         articles, carryover, today=run.date_str,

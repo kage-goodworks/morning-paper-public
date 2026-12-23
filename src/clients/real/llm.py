@@ -28,16 +28,16 @@ CLAUDE_MODEL = "claude-opus-5"
 
 #: 用途ごとの出力上限。記事は600〜900字が4〜5本なので余裕を見る。
 MAX_TOKENS = {"write": 16000, "weekly": 16000, "translate": 4000,
-              "youtube": 2000, "short": 20000}
+              "youtube": 2000, "short": 20000, "pick": 16000}
 
 GEMINI_MODEL = "gemini-flash-latest"  # 実際の値は config.yml の models.gemini
 #: 出力が途中で終わったときの理由。retry.call の再試行と降格に乗せる
 TRUNCATED = "出力が途中で切れました"
 #: 途中で切れた出力を使わない用途（記事・週次レビュー）。見出しは番号で突き合わせ、
 #: 返った分だけ使えるので対象外
-WHOLE_OUTPUT = ("write", "weekly", "short")
+WHOLE_OUTPUT = ("write", "weekly", "short", "pick")
 #: JSON だけを返させる用途
-JSON_OUTPUT = ("short",)
+JSON_OUTPUT = ("short", "pick")
 GEMINI_ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models/"
                    "{model}:generateContent")
 GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"

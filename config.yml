@@ -117,6 +117,12 @@ limits:
   extract_seconds: 600       # 本文取得全体の上限
   gallery_items: 6           # 写真集1ページに並べる投稿の数
 
+# 好みで選ぶ分野（2026-12-23）。題名を AI が 0〜100 で採点し、min_score 以上を高い順に keep 件まで残す。
+# max_make は、作る人向けの話（道具・作り方）の上限。残りは遊ぶ・見る話にあてる。
+# 好みは非公開の profile.md に書く。AI が答えない日は、情報源ごとに fallback_per_source 件を新しい順に取る
+pick:
+  hobby: { keep: 14, min_score: 60, per_source: 5, max_make: 8, fallback_per_source: 3 }
+
 retry:
   attempts: 3
   backoff_seconds: [1, 4, 16]
@@ -169,12 +175,18 @@ sources:
   - { id: yahoo_business,  type: rss, url: "https://news.yahoo.co.jp/rss/topics/business.xml",           category: world,    fulltext: false }
   - { id: yahoo_science,   type: rss, url: "https://news.yahoo.co.jp/rss/topics/science.xml",            category: world,    fulltext: false }
 
-  # --- ゲーム・アニメ・3D（2026-12-21 追加。本人の制作と趣味） ----------------------
-  - { id: automaton,       type: rss, url: "https://automaton-media.com/feed/",                          category: hobby,    fulltext: false, max_items: 5 }
-  - { id: animeanime,      type: rss, url: "https://animeanime.jp/rss20/index.rdf",                      category: hobby,    fulltext: false, max_items: 4 }
-  - { id: cgworld,         type: rss, url: "https://cgworld.jp/atom.xml",                                category: hobby,    fulltext: false, max_items: 3 }
-  - { id: 3dnchu,          type: rss, url: "https://3dnchu.com/feed/",                                   category: hobby,    fulltext: false, max_items: 3 }
-  - { id: moguravr,        type: rss, url: "https://www.moguravr.com/feed/",                             category: hobby,    fulltext: false, max_items: 3 }
+  # --- ゲーム・アニメ・3D（本人の制作と趣味） ----------------------------------------
+  # 多めに集めて、好みで選ぶ（pick と src/interest.py）。max_items は採点に出す数の上限
+  - { id: automaton,       type: rss, url: "https://automaton-media.com/feed/",                                 category: hobby,    fulltext: false, max_items: 20 }
+  - { id: 4gamer,          type: rss, url: "https://www.4gamer.net/rss/index.xml",                              category: hobby,    fulltext: false, max_items: 25 }
+  - { id: gamemakers,      type: rss, url: "https://gamemakers.jp/feed/",                                       category: hobby,    fulltext: false, max_items: 12 }
+  - { id: blender,         type: rss, url: "https://www.blender.org/feed/",                                     category: hobby,    fulltext: false, max_items: 3 }
+  - { id: blendernation,   type: rss, url: "https://www.blendernation.com/feed/",                               category: hobby,    fulltext: false, max_items: 6 }
+  - { id: cgworld,         type: rss, url: "https://cgworld.jp/atom.xml",                                       category: hobby,    fulltext: false, max_items: 8 }
+  - { id: 3dnchu,          type: rss, url: "https://3dnchu.com/feed/",                                          category: hobby,    fulltext: false, max_items: 10 }
+  - { id: moguravr,        type: rss, url: "https://www.moguravr.com/feed/",                                    category: hobby,    fulltext: false, max_items: 10 }
+  - { id: vrlife,          type: rss, url: "https://vr-lifemagazine.com/feed/",                                 category: hobby,    fulltext: false, max_items: 5 }
+  - { id: animeanime,      type: rss, url: "https://animeanime.jp/rss20/index.rdf",                             category: hobby,    fulltext: false, max_items: 12 }
 
   # --- AI・機械学習 ---------------------------------------------------------
   - { id: openai_news,     type: rss, url: "https://openai.com/news/rss.xml",                            category: ai,       fulltext: false }

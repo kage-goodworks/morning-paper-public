@@ -275,7 +275,10 @@ def reader_profile(config) -> str:
     rel = str(config.get("write.reader_profile_file", "") or "")
     path = config.root / rel if rel else None
     if path is not None and path.is_file():
-        return path.read_text(encoding="utf-8").strip()
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):     # 読めなくても朝の処理は止めない（一般論で書く）
+            return ""
     return ""
 
 
