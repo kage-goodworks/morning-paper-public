@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import datetime, timedelta, timezone
 
 #: 会社と製品の呼び名。同じ行は同じもの。行の先頭が会社名
 _NAMES = [
@@ -50,7 +51,8 @@ def wrong_names(text: str, source: str) -> list[str]:
 
 
 #: 桁の字も含める（30万 と 30億 を同じにしない）
-_NUMBER = re.compile(r"\d+(?:\.\d+)?[万億兆]?")
+#: 「1.2.3」は1つの版番号。「3D」の3は数えない
+_NUMBER = re.compile(r"\d+(?:\.\d+)*[万億兆]?(?!\d|\.\d|[Dd](?![A-Za-z]))")
 #: 丸めた数・合計・数え上げは、本文の数字と一致しなくてよい
 _ROUGH_BEFORE = re.compile(r"(?:約|およそ|合わせて|ほぼ)[^\d]{0,3}$")
 _ROUGH_AFTER = re.compile(r"^[万億兆千百\d]*[^\d]{0,3}(?:以上|超|余り|あまり|近く|台|強|弱)|^つ")
@@ -58,12 +60,20 @@ _ROUGH_AFTER = re.compile(r"^[万億兆千百\d]*[^\d]{0,3}(?:以上|超|余り|
 
 def numbers(text: str) -> set[str]:
     plain = unicodedata.normalize("NFKC", text or "")
-    return set(_NUMBER.findall(re.sub(r"(?<=\d),(?=\d)", "", plain)))
+    found = set(_NUMBER.findall(re.sub(r"(?<=\d),(?=\d)", "", plain)))
+    # 「7.4.1」を「7.4」と言うのは正しい
+    return found | {n.rsplit(".", i)[0] for n in found for i in range(1, n.count("."))}
+
+
+def point_numbers(text: str, source: str) -> str:
+    """読み上げの「5点6」を「5.6」に戻す。元の本文に「3点2」とあるものは、そのまま。純粋関数。"""
+    return re.sub(r"\d+(?:点\d+)+", lambda m: m[0] if m[0] in source else m[0].replace("点", "."), text)
 
 
 def wrong_numbers(text: str, source: str) -> list[str]:
     """台本の文の数字のうち、元の題名・本文に無いもの（丸めた数は除く）。純粋関数。"""
     plain = re.sub(r"(?<=\d),(?=\d)", "", unicodedata.normalize("NFKC", text or ""))
+    plain = point_numbers(plain, source)
     given = numbers(source)
     return [m.group() for m in _NUMBER.finditer(plain)
             if m.group() not in given and not _ROUGH_BEFORE.search(plain[:m.start()])
@@ -89,6 +99,111 @@ def covered(text: str, by: str) -> float:
         return {t[i:i + 2] for i in range(len(t) - 1)}
     x = pairs(text)
     return len(x & pairs(by)) / len(x) if x else 0.0
+
+
+# ---- 言い方 ------------------------------------------------------------------
+
+_DAY = r"(?<![一-龥])(?:明日|あす|昨日|きのう|本日|今日|きょう)"
+_DAY_BEFORE_DATE = re.compile(_DAY + r"[、の]?(?=\s?\d{1,2}月\s?\d{1,2}日)")
+_RELATIVE_DAY = re.compile(r"(?<![一-龥])(?:明日(?!香)|あす(?=[はにのも、午一-龥\d]|から|まで)|一?昨日|きのう|明後日|あさって|本日|今日"
+                           r"|きょう(?=[はにのも、午一-龥\d]|から|まで)|昨夜|今夜)")
+_DAY_SHIFT = {"明日": 1, "あす": 1, "明後日": 2, "あさって": 2, "昨日": -1, "きのう": -1, "一昨日": -2,
+              "本日": 0, "今日": 0, "きょう": 0}
+
+
+def drop_day_word(text: str) -> str:
+    """「明日12月23日」を「12月23日」にする。純粋関数。
+
+    記事の出た日から見た「明日」は、次の朝の動画では今日になる（2026-12-23 のウマ娘の話題）。
+    """
+    return _DAY_BEFORE_DATE.sub("", text or "")
+
+
+def relative_days(text: str) -> list[str]:
+    """文中の「明日」「昨日」など、見る日によって意味の変わる語。純粋関数。"""
+    return list(dict.fromkeys(_RELATIVE_DAY.findall(text or "")))
+
+
+def date_day_words(text: str, published: str) -> str:
+    """元記事の「明日」を、記事の出た日から数えて「明日（12月24日）」にする。純粋関数。
+
+    AI には記事の日付が分からず、日付で言えと頼んでも当てずっぽうになる。
+    """
+    try:
+        when = datetime.fromisoformat((published or "").replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if when.tzinfo:
+        when = when.astimezone(timezone(timedelta(hours=9)))
+
+    def put(m: re.Match) -> str:
+        shift = _DAY_SHIFT.get(m[0])
+        if shift is None or re.match(r"[、の]?\s?[（(]?\d{1,2}(?:月|日)", text[m.end():]):
+            return m[0]                         # もう日付が付いている
+        day = when + timedelta(days=shift)
+        return f"{m[0]}（{day.month}月{day.day}日）"
+    return _RELATIVE_DAY.sub(put, text)
+
+
+def _balanced(s: str) -> bool:
+    return all(s.count(a) == s.count(b) for a, b in ("「」", "『』", "（）", "()"))
+
+
+def whole_sentences(text: str) -> list[str]:
+    """文に分ける。かぎかっこの中や「Yahoo!ニュース」の「！」では切らない。純粋関数。"""
+    out: list[str] = []
+    for s in re.split(r"(?<=。)|(?<=のだ[！!])|(?<=[！？!?])(?![のがをはにでとも、。！？!?])(?<![!?](?=[A-Za-zァ-ヴー一-龥]))", text or ""):
+        if out and not _balanced(out[-1]):
+            out[-1] += s
+        elif s:
+            out.append(s)
+    return out
+
+
+def _zunda_sentence(s: str) -> str:
+    m = re.fullmatch(r"(.*?)([。！!]?)", s, re.S)
+    body, end = m.group(1), m.group(2)
+    if not body or re.search(r"のだ.{0,2}$", body) or body[-1] in "？?」』）)":
+        return s
+    if re.search(r"(?:ます|ました|ません|でした|でしょう|ください)$", body):
+        return s                                # 機械では直せない。書き直させる
+    if re.search(r"(?:[たるいな]ん|の)(?:です|だ)$", body):
+        return re.sub(r"[んの](?:です|だ)$", "のだ", body) + end
+    if re.search(r"[いただ]です$", body):       # 「少ないです」と「違いです」は見分けられない
+        return s
+    if re.search(r"(?:である|です)$", body):
+        return re.sub(r"(?:である|です)$", "なのだ", body) + end
+    if body.endswith("いだ"):                   # 「防いだ」と「違いだ」も同じ
+        return s
+    if body.endswith("だ"):                     # 「読んだ」は動詞、「ツールだ」は名詞
+        return (body + "のだ" if body.endswith("んだ") else body[:-1] + "なのだ") + end
+    if re.search(r"[たるいうくすむぶつぬぐ]$", body):
+        return body + "のだ" + end
+    if re.search(r"[一-龥々ァ-ヴーA-Za-z0-9％%]$", body):
+        return body + "なのだ" + end
+    return s
+
+
+def zunda(text: str) -> str:
+    """文の終わりを「〜のだ」「〜なのだ」にそろえる。直せない文はそのまま。純粋関数。
+
+    予備のモデルが書いた章が、まるごと「〜した。」で終わっていた（2026-12-23 のゲームの章）。
+    """
+    return "".join(_zunda_sentence(s) for s in whole_sentences(text))
+
+
+def not_zunda(sentences: list[str]) -> bool:
+    """「のだ」で終わらない文があるか。問いかけは除く。純粋関数。"""
+    return any(not re.search(r"のだ.{0,2}$", s.rstrip("。！!")) and s[-1:] not in "？?」』）)"
+               for s in sentences if s)
+
+
+def kana_names(caption: str, speech: str, titles: str) -> list[str]:
+    """字幕が読み上げの写しで、カタカナ読みのままになっている英字の名前。純粋関数。"""
+    if caption not in (speech, re.sub(r"(?<=\d)点(?=\d)", ".", speech)) or not re.search(r"[ァ-ヴー]{4,}", caption):
+        return []
+    names = dict.fromkeys(re.findall(r"[A-Za-z][A-Za-z0-9.]{2,}", titles))
+    return [n for n in names if n.lower() not in caption.lower()][:3]
 
 
 # ---- 分野の仕分け ------------------------------------------------------------
@@ -139,7 +254,7 @@ def _stems(text: str) -> set[str]:
 
 
 #: 価格の書き方（円・ドル）
-_PRICE = re.compile(r"(?:[$＄]\s?[0-9][0-9,.]*|[0-9][0-9,.]*\s?(?:万|千)?\s?(?:円|ドル))")
+_PRICE = re.compile(r"(?:[$＄]\s?[0-9][0-9,.]*|[0-9][0-9,.]*(?:\s?[億万千]\s?[0-9,]*)*\s?(?:円|ドル))")
 
 #: 「何かが出た」とだけ言う文の終わり方
 _ONLY_NEWS = re.compile(r"(?:発表|公開|紹介|開始|発売|登場|決定|配信|リリース|掲載|開催|追加|解説)"
@@ -151,10 +266,18 @@ def prices(text: str) -> list[str]:
     return [m.group(0).replace(" ", "") for m in _PRICE.finditer(text or "")]
 
 
+def price_spans(text: str) -> list[tuple[int, int]]:
+    """価格の書かれた位置。純粋関数。"""
+    return [m.span() for m in _PRICE.finditer(text or "")]
+
+
 def same_price(text: str, source: str) -> bool:
     """`text` に、`source` にあるのと同じ金額があるか（「4,580円」と「4580円」は同じ）。純粋関数。"""
-    def norm(p: str) -> str:
-        return p.replace(",", "").replace("，", "").replace("＄", "$")
+    def norm(p: str) -> tuple[bool, float]:     # 「12万8000円」と「128,000円」も同じ
+        p, total = p.replace(",", ""), 0.0
+        for number, unit in re.findall(r"(\d+(?:\.\d+)?)\s?([億万千]?)", p):
+            total += float(number) * {"億": 1e8, "万": 1e4, "千": 1e3}.get(unit, 1)
+        return "円" in p, round(total, 4)
     return bool({norm(p) for p in prices(text)} & {norm(p) for p in prices(source)})
 
 

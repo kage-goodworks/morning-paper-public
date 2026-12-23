@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 from typing import Any
 
 from .retry import NonRetryable
@@ -40,9 +42,15 @@ MAX_REWRITES = 2
 
 #: 中身の無い話の指摘の目印
 EMPTY = "中身が無い"
+#: 当てはまらなければ直さなくてよい指摘の目印。1回だけ確かめさせる
+OPTIONAL = "なら、そのままでよい"
 
 #: 価格を必ず言う章（商品とゲーム）
 PRICED = ("life", "hobby")
+#: 本文に金額があれば、商品の値段かどうかを確かめさせる章（投資額や被害額のこともある）
+MAYBE_PRICED = ("ai", "dev", "industry")
+#: 同じ出来事かもしれない組として、AI に確かめさせる似かたの下限と数
+ALIKE, MAX_ALIKE = 0.14, 20
 #: 同時に頼む数
 PARALLEL = 3
 #: 大きさごとの文の数。(下限, 上限)
@@ -92,9 +100,12 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         "専門用語はやさしく言い換える。題名のくり返しだけで終わらせない。",
         "【結果まで言う】「〜を発表したのだ」「〜の記事なのだ」「〜を解説したのだ」で終わらせない。"
         "何ができるようになったか、何が分かったか、結論・数字・誰に何が変わるかを、本文から必ず言う。"
-        "調査・検証・レビュー・解説の記事なら、その結果や結論を言う。",
+        "調査・検証・レビュー・解説の記事なら、その結果や結論を言う。"
+        "ランキング・投票なら、本文にある1位や上位の名前を言う。",
         "【価格】商品・ゲーム・ソフト・サービスの話題で、本文に価格（円・ドル）があれば、speech で必ず言い、"
         "number にも入れる（例: 「4,580円」。セールなら値下げ後の価格）。無料なら「無料」と言う。",
+        "【日付】本文の「明日（12月24日）」のような語は、記事が出た日から見た言い方で、この動画の日とは"
+        "ずれる。「明日」「今日」「昨日」とは言わず、かっこの中の日付で言う。日付が分からなければ言わない。",
         f"【1文の長さ】どの文も15〜32字（長くても{MAX_SENTENCE_LENGTH}字）。長くなるなら2文に分ける。",
         "【ずんだもん口調】語尾は「〜のだ」「〜なのだ」。事件・事故・災害・訃報では、ふざけず淡々と。"
         "事実・数字・固有名詞は渡した本文どおり。誇張しない。推測は書かない。本文から分からない"
@@ -145,11 +156,59 @@ def _point(raw: Any, cand: Candidate) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     say = re.sub(r"な?のだ$", "", str(raw.get("speech") or "").strip().rstrip("。"))
     show = re.sub(r"な?のだ$", "", str(raw.get("caption") or say).strip().rstrip("。"))
-    if not say or max(len(say), len(show)) > 40 or "。" in say + show \
+    if not say or script_check.relative_days(say + " " + show) or max(len(say), len(show)) > 40 or "。" in say + show \
             or script_check.wrong_names(say + " " + show, _source(cand)) \
             or not script_check.covered(show, _source(cand)):
         return {}
     return {"speech": say, "caption": show}
+
+
+def read_reply(raw: str) -> dict:
+    """AI の返事の JSON を読む。途中が壊れていたら、読める話題だけを拾う。1件も読めなければ ValueError。純粋関数。
+
+    15件のうち1か所の書き間違いで全部を捨て、半分に分けて頼み直しても同じことが起きて、
+    ガジェットの章の半分が見出しだけになった（2026-12-23）。拾えなかった話題は書き足させる。
+    """
+    text = (raw or "").strip()
+    decoder = json.JSONDecoder(strict=False)        # 文字列の中の生の改行は許す
+    if "{" not in text:
+        raise ValueError("台本の JSON が見つからない")
+    try:
+        data = decoder.raw_decode(text, text.index("{"))[0]     # 後ろに続く余計な文字は見ない
+        if isinstance(data, dict) and ("items" in data or "skip" in data):
+            return load_json(json.dumps(data))
+        broken = ValueError("台本の JSON に items が無い")
+    except json.JSONDecodeError as exc:
+        broken = exc
+    rows, at = [], text.find("{")
+    while at >= 0:                              # 外側の括弧から順に、読める話題を拾う
+        step = at + 1
+        try:
+            row, end = decoder.raw_decode(text, at)
+            if isinstance(row, dict) and row.get("story_id"):
+                rows.append(row)
+                step = end
+        except json.JSONDecodeError:
+            pass
+        at = text.find("{", step)
+    if not rows:
+        raise broken
+    skip = re.search(r'"skip"\s*:\s*\[([^\[\]{}]*)\]', text)
+    return load_json(json.dumps({"items": rows,
+                                 "skip": re.findall(r'"([^"]+)"', skip[1]) if skip else []}))
+
+
+def _speak(item: dict, cand: Candidate) -> dict:
+    """読み上げと字幕の言い方のうち、機械で直せるものを直す。純粋関数。"""
+    fixed = {k: script_check.zunda(script_check.drop_day_word(str(item.get(k) or "")))
+             for k in ("speech", "caption")}
+    # 字幕に読み上げ用の「5点6」が残ったら 5.6 に戻す
+    source = _source(cand)
+    known = script_check.numbers(source)
+    shown = script_check.point_numbers(fixed["caption"], source)
+    if script_check.numbers(shown) <= known | script_check.numbers(fixed["caption"]):
+        fixed["caption"] = shown
+    return {**item, **fixed}
 
 
 def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = None) -> list[dict]:
@@ -159,10 +218,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
     指示どおりでなかった点を書き足す（書き直しの依頼に使う）。
     """
     problems = problems if problems is not None else []
-    m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
-    if not m:
-        raise ValueError("台本の JSON が見つからない")
-    data = load_json(m.group(0))
+    data = read_reply(raw)
     by_id = {c.story_id: c for c in cands}
     out: list[dict] = []
     used: set[str] = set()
@@ -174,6 +230,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
         if script_check.is_sale(_titles(cand)):
             used.add(sid)
             continue
+        item = _speak(item, cand)
         size = str(item.get("size"))
         size = size if size in SIZES else "normal"
         least, most = SIZES[size]
@@ -206,6 +263,19 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
         if cost and not (script_check.same_price(part["speech"], _source(cand))
                          and script_check.same_price(number, _source(cand))):
             problems.append(f"{sid}: 本文にある価格（{cost[0]}）を speech で言い、number にも入れる")
+        elif not cost and chapter_of(cand) in MAYBE_PRICED and not script_check.prices(part["speech"]):
+            money = script_check.prices(_source(cand))
+            if money:
+                problems.append(f"{sid}: 本文に金額（{'・'.join(money[:3])}）がある。商品やサービスの価格なら"
+                                f"speech で言う（投資額や被害額{OPTIONAL}）")
+        if script_check.not_zunda(said):
+            problems.append(f"{sid}: 語尾が「〜のだ」「〜なのだ」でない文がある")
+        days = script_check.relative_days(" ".join([part["headline"], part["speech"], part["caption"]]))
+        if days:
+            problems.append(f"{sid}: 「{'・'.join(days)}」は動画の日とずれる。「12月24日」のような日付で言う")
+        kana = script_check.kana_names(part["caption"], part["speech"], _titles(cand))
+        if kana:
+            problems.append(f"{sid}: caption がカタカナ読みのまま。{'・'.join(kana)} など名前は元の表記にする")
         if len(said) < least:
             problems.append(f"{sid}: {size} なのに speech が{len(said)}文しか無い。{least}文にする")
         if any(len(x) > MAX_SENTENCE_LENGTH for x in said):
@@ -224,8 +294,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
                     "entry": _entry({**item, "story_id": sid, "score": score}, part["caption"])})
     skipped = {str(x) for x in _rows(data.get("skip"))}
     missing = [c.story_id for c in cands if c.story_id not in used and c.story_id not in skipped]
-    if missing:
-        problems.append("items に無い話題がある。書き足す: " + "、".join(missing))
+    problems.extend(f"{sid}: items に無い。書き足す" for sid in missing)
     if not out and not skipped:
         raise ValueError("台本に話題が無い")
     return out
@@ -237,41 +306,56 @@ def write_batch(llm, genre: str, cands: list[Candidate], *, date_str: str, profi
 
     書き直しで消えた話題は、前の台本の分を使う（直して話題が減ることをなくす）。
     """
-    prompt = build_prompt(genre, cands, date_str=date_str, profile=profile)
-    if topics:
-        prompt += "\n\n--- TOPICS（既にある主題名） ---\n" + "、".join(topics)
+    def ask_for(rows: list[Candidate]) -> str:
+        text = build_prompt(genre, rows, date_str=date_str, profile=profile)
+        return text + ("\n\n--- TOPICS（既にある主題名） ---\n" + "、".join(topics) if topics else "")
+
+    def rank(notes: list[str]) -> tuple[bool, int]:     # 中身の無い版は、いちばん後回し
+        return any(EMPTY in x for x in notes), sum(OPTIONAL not in x for x in notes)
+
     kept: dict[str, dict] = {}
-    faults: dict[str, int] = {}
-    empty: dict[str, bool] = {}
-    left: list[str] = []
-    ask, model = prompt, ""
+    faults: dict[str, list[str]] = {}       # 話題ごとの、いま使う版に残っている指摘
+    written: dict[str, dict] = {}           # 話題ごとの、AI が返したままの台本
+    rows, ask, model = cands, ask_for(cands), ""
     for turn in range(1 + MAX_REWRITES):
         if turn and until is not None and time.monotonic() > until:
             break
         problems: list[str] = []
         try:
             raw = llm.complete(ask, "short")
-            items = parse_items(raw, cands, problems)
-        except Exception:
+            items = parse_items(raw, rows, problems)
+        except Exception as exc:
             if not turn:
                 raise                       # 1回目から書けないときは、呼び出し側のやり直しに任せる
+            if isinstance(exc, ValueError):     # 返事が崩れただけなら、もう1回頼む
+                continue
             break
         model = str(getattr(llm, "last_model", "") or "")
-        for p in items:                     # 指摘が前の版より増えた話題は、前の版を使う
-            sid = p["story_id"]
-            count = sum(x.startswith(f"{sid}:") for x in problems)
-            if sid not in kept or count <= faults.get(sid, 0):
-                kept[sid], faults[sid] = p, count
-                empty[sid] = any(x.startswith(f"{sid}:") and EMPTY in x for x in problems)
-        left = problems
-        if not problems:
+        found = {c.story_id: [p for p in problems if p.startswith(f"{c.story_id}:")
+                              and not (turn and OPTIONAL in p)] for c in rows}
+        got = {p["story_id"]: p for p in items}
+        replies = {str(x.get("story_id")): x for x in _rows(read_reply(raw).get("items"))
+                   if isinstance(x, dict)}
+        for sid, notes in found.items():    # 指摘が前の版より増えた話題は、前の版を使う
+            if sid in got and (sid not in kept or rank(notes) <= rank(faults.get(sid, []))):
+                kept[sid], faults[sid] = got[sid], notes
+                written[sid] = replies.get(sid, {})
+            elif sid not in kept:
+                faults[sid] = notes
+        # 直す話題だけを頼み直す。全部を書き直させると返事が長く、崩れたり別の所が変わったりする
+        if turn:                            # 価格かどうかの確かめは1回で終える
+            faults = {sid: [x for x in notes if OPTIONAL not in x] for sid, notes in faults.items()}
+        rows = [c for c in cands if faults.get(c.story_id)]
+        if not rows:
             break
-        ask = (prompt + "\n\n--- 前回の台本 ---\n" + raw + "\n\n--- 直す所 ---\n"
-               + "\n".join(f"- {p}" for p in problems[:30])
-               + "\n\n直す所だけを直し、ほかはそのまま、台本の JSON 全体をもう一度返してください。")
+        before = [written[c.story_id] for c in rows if written.get(c.story_id)]
+        ask = (ask_for(rows) + "\n\n--- 前回の台本 ---\n"
+               + json.dumps({"items": before}, ensure_ascii=False) + "\n\n--- 直す所 ---\n"
+               + "\n".join(f"- {p}" for c in rows for p in faults[c.story_id])
+               + "\n\n直す所だけを直し、ほかはそのまま、この一覧の話題を全部入れた JSON を返してください。")
     # 書き直しても「発表した」だけの話は、話す中身が無いので見出しだけにする
-    return {"items": [p for sid, p in kept.items() if not empty.get(sid)], "problems": left,
-            "model": model}
+    return {"items": [p for sid, p in kept.items() if not any(EMPTY in x for x in faults[sid])],
+            "problems": [x for notes in faults.values() for x in notes], "model": model}
 
 
 def seconds_of(part: dict) -> float:
@@ -299,20 +383,39 @@ def pick_points(chapters: list[dict]) -> list[dict]:
     return [p for _, p in (world + mine + rest)[:3]]
 
 
+def likely_same(items: list[dict]) -> list[tuple[str, str]]:
+    """言葉の重なりが多い話題の組。似ている順。純粋関数。
+
+    90件を一度に見せるだけでは、市議の問責の話が2回、同じハッカー集団の起訴が2回残った（2026-12-23）。
+    """
+    texts = {p["story_id"]: f"{p['headline']} {p['caption']} {p.get('note') or ''}" for p in items}
+    scored = [(max(script_check.covered(texts[a], texts[b]), script_check.covered(texts[b], texts[a])), a, b)
+              for a, b in combinations(texts, 2)]
+    return [(a, b) for score, a, b in sorted(scored, reverse=True)[:MAX_ALIKE] if score >= ALIKE]
+
+
+def _same_reply(raw: str) -> dict:
+    data = json.JSONDecoder(strict=False).raw_decode(raw, raw.index("{"))[0]
+    return data if isinstance(data, dict) else {}
+
+
 def same_events(llm, items: list[dict]) -> list[list[str]]:
     """別々の章やまとまりに分かれた、同じ出来事の話題の組（story_id）。
 
     台本はまとまりごとに書かせるので、同じ発表が2回出ることを、書いた AI は知らない。
     """
     known = {p["story_id"] for p in items}
+    alike = likely_same(items)
     prompt = "\n".join([
         "次はニュース動画で話す話題の一覧です。同じ出来事・同じ発表を伝えている話題の組を見つけてください。",
         "1つの事件や災害の続報（新しい目撃者・捜査・会見・報告の内容など）も、同じ組にする。",
         "同じ会社や同じ分野というだけの、別の出来事は組にしない。迷ったら組にしない。",
         '次の JSON だけを返す: {"same": [["story_id", "story_id"]]}（無ければ空の配列）', "",
-        *(f"{p['story_id']} {p['headline'].replace('/', ' ')}: {p['caption']}" for p in items)])
+        *(f"{p['story_id']} {p['headline'].replace('/', ' ')}: {p['caption']}" for p in items),
+        *(["", "次の組は言葉が似ています。1組ずつ、同じ出来事かどうかを必ず確かめてください（似ているだけの別の話も混ざっています）。",
+           *(f"{a} と {b}" for a, b in alike)] if alike else [])])
     groups: list[list[str]] = []
-    for row in _rows(load_json(llm.complete(prompt, "short")).get("same")):
+    for row in _rows(_same_reply(llm.complete(prompt, "short")).get("same")):
         ids = list(dict.fromkeys(x for x in _rows(row)
                                  if isinstance(x, str) and x in known))
         for other in [g for g in groups if set(g) & set(ids)]:      # [A,B] と [B,C] は1組にする
@@ -405,7 +508,9 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
             return write_batch(llm, genre, rows, date_str=date_str, profile=profile,
                                topics=topics, until=until)
         except Exception as exc:  # noqa: BLE001 - 1まとまりの失敗で全部を失わない
-            return {"items": [], "problems": [f"{genre}: 台本を書けなかった（{type(exc).__name__}）"],
+            return {"items": [], "problems": [f"{genre}: 台本を書けなかった（{type(exc).__name__}"
+                                             + (f" {exc.msg} {exc.pos}/{len(exc.doc)}字"
+                                                if isinstance(exc, json.JSONDecodeError) else "") + "）"],
                     "model": "", "error": exc}
 
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:

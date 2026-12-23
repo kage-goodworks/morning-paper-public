@@ -121,7 +121,9 @@ def parse_daily(text: str) -> list[Candidate]:
 
 
 #: 台本の材料として AI に渡す本文の長さ（字）
-EXCERPT = 600
+EXCERPT = 1600
+#: 冒頭より後ろに書かれた価格の文を、何文まで足すか
+LATE_PRICES = 3
 
 
 def note_excerpt(text: str, limit: int = 300) -> str:
@@ -133,6 +135,33 @@ def note_excerpt(text: str, limit: int = 300) -> str:
     return " ".join(lines)[:limit]
 
 
+def video_excerpt(text: str, published: str = "") -> str:
+    """台本を書かせるために渡す本文。冒頭と、その後ろにある価格の文・記事の結び。純粋関数。
+
+    冒頭600字だけを渡していたため、後ろに書かれた価格や結論を AI が知らず、台本で
+    言えなかった（2026-12-23。電気トラックの価格は612字目、スピーカーの価格は2805字目）。
+    """
+    whole = " ".join(note_excerpt(text, 100_000).split())
+    whole = script_check.date_day_words(whole, published)
+    if len(whole) <= EXCERPT + 300:
+        return whole
+    # 切れ目は文の終わりか空白に置く（「4980円」を「980円」にしない）
+    spans = script_check.price_spans(whole)
+    breaks = [m.end() for m in re.finditer(r"[。！？!?]|\s", whole)
+              if not any(s < m.end() < e for s, e in spans)]
+    cut = max((b for b in breaks if EXCERPT // 2 <= b <= EXCERPT), default=EXCERPT)
+    cut = next((s for s, e in spans if s < cut < e), cut)
+    tail = max(cut, min((b for b in breaks if len(whole) - 300 <= b < len(whole)), default=len(whole)))
+    late, end = [], cut
+    for found in spans:
+        if found[0] < end or found[0] >= tail or len(late) >= LATE_PRICES:
+            continue
+        start = max([b for b in breaks if found[0] - 100 <= b <= found[0]][:1] or [found[0]])
+        end = min((b for b in breaks if found[1] <= b <= found[1] + 100), default=found[1])
+        late.append(whole[start:end].strip())
+    return " … ".join(x for x in [whole[:cut].strip(), *late, whole[tail:].strip()] if x)
+
+
 def load_candidates(notes, date_str: str, *, limit: int = 200) -> list[Candidate]:
     """その日の一覧の話題と、元記事の冒頭。Vault から読むだけ（PC での試作用）。"""
     daily = notes.read(note_mod.daily_path(date_str)) or ""
@@ -141,7 +170,7 @@ def load_candidates(notes, date_str: str, *, limit: int = 200) -> list[Candidate
         for path in cand.note_paths[:1]:
             text = notes.read(path if path.endswith(".md") else path + ".md")
             if text:
-                cand.excerpt = note_excerpt(text, EXCERPT)
+                cand.excerpt = video_excerpt(text)
                 front = text.split("\n---", 1)[0]
                 for key in ("url", "image_url"):
                     m = re.search(rf'^{key}: "?(https?://[^"\s]+)', front, re.M)
@@ -160,14 +189,15 @@ def candidates_from(shown: dict[str, list], articles_by_id: dict[str, Any], *,
     for code, stories in shown.items():
         for story in stories:
             arts = [articles_by_id[a] for a in story.article_ids if a in articles_by_id]
-            body = next((a.body_md for a in arts if (a.body_md or "").strip()), "")
+            body, when = next(((a.body_md, a.published_at) for a in arts if (a.body_md or "").strip()),
+                              ("", ""))
             out.append(Candidate(
                 story_id=story.id, title=story.title, category=labels.get(code, code), code=code,
                 article_titles=[a.title for a in arts][:2],
                 note_paths=(list((story_notes or {}).get(story.id, []))
                             or [note_mod.article_path(a) for a in arts])[:4],
                 urls=[a.url for a in arts][:4],
-                excerpt=" ".join(note_excerpt("## 本文\n" + body, EXCERPT).split()),
+                excerpt=video_excerpt("## 本文\n" + body, when),
                 image_url=next((a.image_url for a in arts if a.image_url), "")))
     return out[:limit]
 
@@ -317,8 +347,7 @@ def speech_text(text: str) -> str:
 
 def split_sentences(text: str) -> list[str]:
     """字幕と声の単位（文）に分ける。純粋関数。"""
-    parts = re.split(r"(?<=[。！？!?])", text or "")
-    return [p.strip() for p in parts if p.strip()]
+    return [p.strip() for p in script_check.whole_sentences(text) if p.strip()]
 
 
 def wav_seconds(path: Path) -> float:

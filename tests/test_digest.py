@@ -84,7 +84,7 @@ def test_一覧に無い話題と_別の会社の話と_セールは使わない
         _item("s_2", speech="グーグルの新作なのだ。速いのだ。", caption="Googleの新作なのだ。速いのだ。")), cands, problems)
     assert [p["story_id"] for p in out] == ["s_1"]
     assert any("Google" in p and "s_2" in p for p in problems)
-    assert any("items に無い話題" in p and "s_2" in p and "s_3" not in p for p in problems)
+    assert [p for p in problems if "items に無い" in p] == ["s_2: items に無い。書き足す"]
     for bad in ("台本ではない", _raw(), _raw(_item("s_x")), '{"items": 3}'):
         with pytest.raises(ValueError):
             digest.parse_items(bad, cands)
@@ -98,7 +98,7 @@ def test_大きさに合わない長さを見つけ_長すぎる分は文の切�
         _item("s_3", size="small", speech="あ。い。う。え。", caption="あ。い。う。え。", keys=["a", "b", "c", "d"]),
         _item("s_4", size="?", score="高い", number="99件")), [_cand(f"s_{i}") for i in range(1, 5)], problems)
     assert any(p.startswith("s_1: big") for p in problems) and any("s_2" in p and "40字" in p for p in problems)
-    assert out[2]["speech"] == "あ。い。" == out[2]["caption"] and out[2]["keys"] == ["a", "b"]
+    assert out[2]["speech"] == "あ。いのだ。" == out[2]["caption"] and out[2]["keys"] == ["a", "b"]
     assert (out[3]["size"], out[3]["score"], out[3]["number"]) == ("normal", 50.0, "")   # 本文に無い数字は出さない
 
 
@@ -191,7 +191,12 @@ def test_書き直しで消えた話題は前の台本の分を使い_書き直�
     out = digest.write_batch(llm, "AI", cands, date_str="2026-12-21")
     assert {p["story_id"]: p["headline"] for p in out["items"]} == {
         "s_1": "直した/見出し", "s_2": "Gemini/話しながら聞く"}
-    assert len(llm.asked) == 1 + digest.MAX_REWRITES and "前回の台本" in llm.asked[1]
+    # 直す所のある話題だけを頼み直す
+    assert len(llm.asked) == 2 and "前回の台本" in llm.asked[1]
+    assert "s_1 [" in llm.asked[1] and "s_2" not in llm.asked[1]
+    llm = _Writer(*[_raw(_item("s_1", size="big"))] * 9)
+    digest.write_batch(llm, "AI", cands[:1], date_str="2026-12-21")
+    assert len(llm.asked) == 1 + digest.MAX_REWRITES
     # 時間が無ければ書き直しを頼まない
     llm = _Writer(_raw(_item("s_1", size="big")))
     assert len(digest.write_batch(llm, "AI", cands, date_str="d", until=time.monotonic() - 1)["items"]) == 1
@@ -441,3 +446,98 @@ def test_世の中のニュースは見出しの語で移さない():
     assert organize.categorize(art, {"industry": ["人事"]}) == "industry"
     assert organize.categorize(art, {"industry": ["人事"]}, fixed=["world"]) == "world"
     assert script_check.topic_kind("不正アクセス", "world") == "world"
+
+
+# ---- 2026-12-23 の動画で見つけた崩れ --------------------------------------------
+
+def test_返事の途中が壊れていても_読める話題は拾い_残りだけ書き足させる():
+    good, bad = _item("s_1"), json.dumps(_item("s_2"), ensure_ascii=False).replace('"note"', '"note', 1)
+    bad = bad.replace('"emphasis": "Gemini"', '"emphasis": "Gem"ini"')
+    raw = '{"items": [' + json.dumps(good, ensure_ascii=False) + ", " + bad + ', ' \
+        + json.dumps(_item("s_3"), ensure_ascii=False) + "]}"
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(raw)
+    llm = _Writer(raw, _raw(_item("s_2")))
+    out = digest.write_batch(llm, "AI", [_cand(f"s_{i}") for i in (1, 2, 3)], date_str="2026-12-23")
+    assert sorted(p["story_id"] for p in out["items"]) == ["s_1", "s_2", "s_3"] and not out["problems"]
+    assert len(llm.asked) == 2 and "s_1" not in llm.asked[1]
+    # 文字列の中の生の改行と、後ろに続く余計な文字は、そのまま読める
+    assert digest.read_reply(_raw(good).replace("一文目なのだ。", "一文目なのだ。\n", 1) + "\n}")["items"]
+
+
+@pytest.mark.parametrize("said, want", [
+    ("サービスが再開予定と発表された。", "サービスが再開予定と発表されたのだ。"),
+    ("選択肢を広げるツールだ。", "選択肢を広げるツールなのだ。"),
+    ("説明書を読んだ。", "説明書を読んだのだ。"),
+    ("明日午前1時まで入手できる。", "明日午前1時まで入手できるのだ。"),
+    ("新しい機能である。値段は無料。", "新しい機能なのだ。値段は無料なのだ。"),
+    ("もう出たのだ。本当に？", "もう出たのだ。本当に？"),
+    ("発売します。", "発売します。"),
+    ("不正送金を防いだ。", "不正送金を防いだ。"),
+    ("新製品を発表したんだ。", "新製品を発表したのだ。"),
+    ("対象は赤ちゃんです。", "対象は赤ちゃんなのだ。"),
+    ("Yahoo!ニュースに載った。", "Yahoo!ニュースに載ったのだ。"),
+    ("被害は少ないです。", "被害は少ないです。"),
+    ("映画『逃げる！』が公開された。", "映画『逃げる！』が公開されたのだ。"),
+])
+def test_語尾をずんだもんの口調にそろえる(said, want):
+    assert script_check.zunda(said) == want
+    assert script_check.not_zunda(short.split_sentences(want)) == (not want.endswith(("のだ。", "本当に？")))
+
+
+def test_日付と版番号と名前の言い方を直す():
+    problems = []
+    cand = _cand("s_1", "Claude Opus 5.6 公開", excerpt="Opus 5.6 が12月23日に出る。3Dも作れる")
+    text = "クロードオーパス5点6が明日12月23日に出るのだ。昨日から話題なのだ。"
+    out = digest.parse_items(_raw(_item("s_1", headline="Claude/公開", speech=text, caption=text, visuals=[],
+                                        point={})), [cand], problems)[0]
+    assert out["speech"].startswith("クロードオーパス5点6が12月23日") and "5.6が" in out["caption"]
+    assert any("昨日" in p for p in problems) and any("Opus" in p and "元の表記" in p for p in problems)
+    assert not any("題名と本文に無い" in p for p in problems)
+    assert script_check.wrong_numbers("会話から3Dモデルを作る", "") == []
+    assert script_check.wrong_numbers("3点を改善", "") == ["3"]
+    assert script_check.wrong_numbers("版は9.2.3", "版は1.2.3") == ["9.2.3"]
+    assert script_check.wrong_numbers("Linux 7.4", "Linux 7.4.1") == []
+    assert script_check.drop_day_word("一昨日の12月21日") == "一昨日の12月21日"
+
+
+def test_書き直しで中身が無くなったら前の版を使い_投資額は1回だけ確かめる():
+    good = "通信速度が上がるのだ。無料で使えます。"
+    bad = "新製品を発表したのだ。詳細を公開したのだ。"
+    llm = _Writer(_raw(_item("s_1", speech=good, caption=good)), *[_raw(_item("s_1", speech=bad, caption=bad))] * 2)
+    assert digest.write_batch(llm, "AI", [_cand("s_1")], date_str="d")["items"][0]["speech"] == good
+    llm = _Writer(*[_raw(_item("s_1"))] * 3)
+    out = digest.write_batch(llm, "IT業界・仕事", [_cand("s_1", code="industry", title="Geminiの工場",
+                                                      excerpt="Geminiの工場に100万円を投資")], date_str="d")
+    assert len(llm.asked) == 2 and not out["problems"]
+
+
+def test_価格の書き方が違っても同じ金額とみなし_文は作品名の中で切らない():
+    assert script_check.prices("価格は12万8000円です") == ["12万8000円"]
+    assert script_check.same_price("128,000円なのだ", "価格は12万8000円") and not script_check.same_price("8000円", "12万8000円")
+    assert script_check.wrong_numbers("3点2アシスト", "3点2アシスト") == []
+    assert script_check.point_numbers("版は7点4点1", "Linux 7.4.1") == "版は7.4.1"
+    assert short.split_sentences("新作は『逃げる！』なのだ。無料なのだ！すごいのだ。") == [
+        "新作は『逃げる！』なのだ。", "無料なのだ！", "すごいのだ。"]
+    # 投資額の確かめの返事で数字を間違えたら、前の版を使う
+    good, bad = "通信が速くなるのだ。無料なのだ。", "通信が99倍になるのだ。無料なのだ。"
+    llm = _Writer(_raw(_item("s_1", speech=good, caption=good)), *[_raw(_item("s_1", speech=bad, caption=bad))] * 2)
+    out = digest.write_batch(llm, "AI", [_cand("s_1", excerpt="Geminiの工場に100万円を投資")], date_str="d")
+    assert out["items"][0]["speech"] == good and len(llm.asked) == 2
+
+
+def test_壊れた返事から_キーの順が違う話題と_skipも拾う():
+    second = {"size": "normal", **_item("s_2")}
+    second = {"size": second.pop("size"), **second}
+    raw = '{"items": [' + json.dumps(_item("s_1")) + "," + json.dumps(second) + ', {"story_id": "s_3" "x"}], "skip": ["s_4"],}'
+    got = digest.read_reply(raw)
+    assert [x["story_id"] for x in got["items"]] == ["s_1", "s_2"] and got["skip"] == ["s_4"]
+
+
+def test_似た話題の組を_同じ出来事か確かめさせる():
+    items = [{"story_id": "s_1", "headline": "宝塚市議会/不適切発言問責", "caption": "宝塚市議会が市議の問責決議を可決したのだ。"},
+             {"story_id": "s_2", "headline": "宝塚市議/問責案可決", "caption": "兵庫県宝塚市議会が問責決議案を可決したのだ。"},
+             {"story_id": "s_3", "headline": "Deno/更新", "caption": "実行環境が新しくなったのだ。"}]
+    assert [set(x) for x in digest.likely_same(items)] == [{"s_1", "s_2"}]
+    llm = _Writer('{"same": [["s_1", "s_2"]]}')
+    assert digest.same_events(llm, items) == [["s_1", "s_2"]] and "言葉が似ています" in llm.asked[0]

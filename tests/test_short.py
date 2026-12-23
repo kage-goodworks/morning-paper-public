@@ -301,7 +301,7 @@ def test_場面と字幕の時刻は読み上げの長さで決まる(tmp_path):
     assert [b.kind for b in beats] == ["next", "item", "item", "next"]
     assert [b.index for b in beats] == [0, 1, 2, 0]
     assert voice.said[1:3] == ["一文目なのだ。", "二文目なのだ。"]          # 読み上げは speech
-    assert [(c.text, c.key) for c in cues[1:3]] == [("一文目。", "要点1"), ("二文目。", "要点2")]
+    assert [(c.text, c.key) for c in cues[1:3]] == [("一文目なのだ。", "要点1"), ("二文目なのだ。", "要点2")]
     assert all(a.end <= b.start for a, b in zip(cues, cues[1:]))          # 字幕は重ならない
     # 声の無い時間は、文の間と話題の切れ目の決まった長さだけ（試作2の「謎の間」）
     gaps = {round(b.start - a.end, 2) for a, b in zip(cues, cues[1:])}
@@ -364,3 +364,21 @@ def test_その日の台本を残し_同じ台本で作り直せる(tmp_path):
     assert again["shorts"][1]["parts"][2]["image"] == "https://img.example/a.jpg"      # 写真も取り直せる
     with pytest.raises(ValueError):
         short.load_kept(kept, date_str="2026-12-20")        # 別の日の台本では作らない
+
+
+def test_台本に渡す本文は_後ろに書かれた価格と結びも含む():
+    body = "## 本文\n" + "あ" * 1700 + "。レビューを続けるのだ。\n価格は $41.99 です。" + "い" * 400 + "。結論は買いだ。"
+    out = short.video_excerpt(body)
+    assert out.startswith("あ" * 1600 + " … ") and "$41.99" in out and out.endswith("結論は買いだ。")
+    assert short.video_excerpt("## 本文\n短い本文。") == "短い本文。"
+    # 金額の途中で切らない。長い文の後ろの価格も落とさない
+    assert "特価は$ 49。" in short.video_excerpt("## 本文\n" + "あ" * 1700 + "。定価は100円、特価は$ 49。" + "い" * 700)
+    for body in ("新製品" + "あ" * 1596 + "4980円です。" + "い" * 700, "あ" * 1850 + "価格は4980円です。" + "い" * 700):
+        assert "4980円" in short.video_excerpt("## 本文\n" + body)
+        assert " 980円" not in short.video_excerpt("## 本文\n" + body)
+
+
+def test_本文の明日は_記事の日付から数えた日付を添える():
+    out = short.video_excerpt("## 本文\n発売は明日。昨日の発表。明日12月23日に再開。明日香さん。説明日は未定。", "2026-12-21T20:00:00+00:00")
+    assert out == "発売は明日（12月23日）。昨日（12月21日）の発表。明日12月23日に再開。明日香さん。説明日は未定。"
+    assert short.video_excerpt("## 本文\n発売は明日。") == "発売は明日。"
