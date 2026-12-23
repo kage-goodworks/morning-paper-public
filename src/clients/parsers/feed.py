@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html as html_lib
 import re
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree as ET
@@ -97,10 +98,35 @@ def _find_items(root) -> list:
     return []
 
 
+def _unwrap(link: str) -> str:
+    """Bing の検索フィードの中継リンクを、元の記事の URL に戻す。"""
+    if not _readable(link):
+        return ""
+    parts = urllib.parse.urlsplit(link)
+    if parts.hostname in ("bing.com", "www.bing.com") and parts.path.endswith("/apiclick.aspx"):
+        return _tidy((urllib.parse.parse_qs(parts.query).get("url") or [""])[0])
+    return link
+
+
+def _readable(link: str) -> bool:
+    """URL として読めるか。読めないものを通すと、後の重複排除で朝の処理ごと止まる。"""
+    try:
+        parts = urllib.parse.urlsplit(link)
+        return bool(parts.scheme and parts.hostname) and (parts.port or 1) > 0
+    except ValueError:
+        return False
+
+
+def _tidy(link: str) -> str:
+    """リンクの記法に使われる文字（空白・縦棒・角括弧など）を符号にする。読めない URL は空にする。"""
+    link = link.strip()
+    return urllib.parse.quote(link, safe="%/:=&?~#+!$,;'@()*") if _readable(link) else ""
+
+
 def _link_of(item) -> str:
     link = _first_text(item, "link", "rss1:link")
     if link:
-        return link
+        return _unwrap(link)
 
     # Atom はテキストではなく href 属性に入る
     for path in ("atom:link[@rel='alternate']", "atom:link", "link"):
@@ -108,7 +134,7 @@ def _link_of(item) -> str:
         if element is not None:
             href = (element.get("href") or "").strip()
             if href:
-                return href
+                return _unwrap(href)
 
     # YouTubeチャンネルRSSは動画IDだけを持つ
     video_id = _text(item, "yt:videoId")
@@ -176,7 +202,7 @@ def parse(xml_bytes: bytes, source_id: str, default_category: str,
     """フィードを Article のリストへ正規化する。壊れたXMLは空リストを返す。
 
     `kind="gallery"` は個人投稿（写真集）。本文の代わりに投稿文を短く持ち、
-    画像URLを必ず拾う。画像の無い投稿は落とす。
+    画像URLを必ず拾う。画像の無い投稿は落とす。`kind="search"` は検索のフィードで、要約も持つ。
     """
     if not xml_bytes or not xml_bytes.strip():
         return []
@@ -187,11 +213,16 @@ def parse(xml_bytes: bytes, source_id: str, default_category: str,
     except ET.ParseError:
         return []
 
+    if root.tag == "{http://www.sitemaps.org/schemas/sitemap/0.9}urlset":
+        return _news_sitemap(root, source_id, default_category, origin)
+
     articles: list[Article] = []
     for item in _find_items(root):
         # 二重に符号化したフィードがあり、`&#8217;` が見出しに残って一覧で崩れた
         title = html_lib.unescape(_first_text(item, "title", "rss1:title", "atom:title")).strip()
         link = _link_of(item)
+        if kind == "search":                # Google は題名の後ろに「 - 媒体名」を付ける
+            title = title.removesuffix(f" - {_text(item, 'source')}").strip()
         if not title or not link:
             continue  # 必須フィールド欠落は落とす（欠落注入で踏む経路）
 
@@ -211,11 +242,26 @@ def parse(xml_bytes: bytes, source_id: str, default_category: str,
         articles.append(Article(
             id="", url=link, title=title, source=source_id,
             category=default_category, published_at=_published_of(item),
-            origin=origin, body_md=body, extracted_by=extracted_by,
+            origin="search" if kind == "search" else origin, body_md=body, extracted_by=extracted_by,
             image_url=image_url if kind == "gallery" else "",
-            kind=kind,
+            kind="article" if kind == "search" else kind,
+            summary=_gallery_text(_text(item, "description")) if kind == "search" else "",
         ))
     return articles
+
+
+def _news_sitemap(root, source_id: str, category: str, origin: str) -> list[Article]:
+    """ニュース用サイトマップ（直近2日の全記事）。フィードが30件までで、1日分に足りないサイトに使う。"""
+    ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9",
+          "n": "http://www.google.com/schemas/sitemap-news/0.9"}
+    out = []
+    for item in root.findall("s:url", ns):
+        link = _tidy(item.findtext("s:loc", "", ns) or "")
+        title = html_lib.unescape(item.findtext("n:news/n:title", "", ns) or "").strip()
+        if link and title:
+            out.append(Article(id="", url=link, title=title, source=source_id, category=category, origin=origin,
+                               published_at=_published_at(item.findtext("n:news/n:publication_date", "", ns))))
+    return out
 
 
 _GALLERY_NOISE = re.compile(r"submitted by|\[link\]|\[comments\]|^\s*\|", re.I)

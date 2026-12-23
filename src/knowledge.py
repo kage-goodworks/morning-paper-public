@@ -375,7 +375,8 @@ def save(run, state, entries: list[Entry], date_str: str) -> None:
     """
     from . import vault
 
-    entries = carried(state) + entries
+    waiting = carried(state)
+    entries = waiting + entries
     if not entries:
         return
     # 実行の間に Vault が進んでいると push が通らない（2026-11-04）。書く直前に取り直す
@@ -387,7 +388,8 @@ def save(run, state, entries: list[Entry], date_str: str) -> None:
         run.note_status(f"知識: 保存に失敗しました（{type(exc).__name__}）")
         carry(state, entries)
         return
-    saved = vault.commit(run, f"auto: knowledge {date_str}") if added else True
+    # 前の push に失敗した分は、手元の写しには書けている（added に数えない）。送れてから消す
+    saved = vault.commit(run, f"auto: knowledge {date_str}") if added or waiting else True
     carry(state, failed if saved else entries)
 
 

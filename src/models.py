@@ -12,7 +12,7 @@ from typing import Any
 
 CATEGORIES = [
     "ai", "lang", "devtools", "infra", "industry", "security",
-    "gadget", "keyboard", "career", "world", "hobby",
+    "gadget", "keyboard", "career", "world", "hobby", "music",
 ]
 
 
@@ -67,6 +67,8 @@ class Article:
     image_url: str = ""
     #: article = 通常の記事 / gallery = 個人投稿（写真集にまとめる。本文は書かない）
     kind: str = "article"
+    #: 検索のフィードが付けてくる要約（本文ではない）。セールの日程や歌手の名前の確かめに使う
+    summary: str = ""
 
     def __post_init__(self) -> None:
         if not self.url_hash:

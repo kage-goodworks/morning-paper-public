@@ -50,7 +50,9 @@ class RealTrafilatura:
     name = "trafilatura"
 
     def extract(self, article: Article) -> ExtractResult:
-        html = http.fetch_text(article.url, timeout=20.0)
+        # 検索の結果はどのサイトでもありうるので、転送のたびに行き先を確かめる取り方で取る
+        html = (http.fetch_page(article.url) if article.origin == "search"
+                else http.fetch_text(article.url, timeout=20.0))
         inner = article_html.pickup_article(article.url, html)
         if inner or article_html.is_pickup(article.url):
             # まとめページは本文を持たない。記事ページから取り、だめなら要約文だけを使う
@@ -73,7 +75,8 @@ class RealTrafilatura:
         # 続きのページは取れた分だけ足す。失敗しても1ページ目は本文として使える
         for page in article_html.next_page_urls(html, article.url):
             try:
-                more, more_links = _to_markdown(http.fetch_text(page, timeout=20.0))
+                more, more_links = _to_markdown(http.fetch_page(page) if article.origin == "search"
+                                                else http.fetch_text(page, timeout=20.0))
             except Exception:  # noqa: BLE001
                 break
             if more:

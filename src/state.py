@@ -81,6 +81,8 @@ class State:
     usage: dict[str, float] = field(default_factory=dict)
     #: 利用時間の警告を出した月（同じ月に何度も出さない）
     usage_warned: dict[str, str] = field(default_factory=dict)
+    #: 覚えている大型セール（src/sale.py）。どこまで知らせたかも持つ
+    sales: dict[str, dict] = field(default_factory=dict)
 
     # -- 話題 ---------------------------------------------------------------
 
@@ -189,6 +191,7 @@ class State:
             "knowledge_pending": self.knowledge_pending,
             "usage": self.usage,
             "usage_warned": self.usage_warned,
+            "sales": self.sales,
         }
 
     @classmethod
@@ -218,6 +221,7 @@ class State:
                                if isinstance(item, dict)],
             usage={str(k): float(v) for k, v in (d.get("usage") or {}).items()},
             usage_warned=dict(d.get("usage_warned") or {}),
+            sales={k: dict(v) for k, v in (d.get("sales") or {}).items() if isinstance(v, dict)},
         )
 
 
@@ -229,7 +233,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
     # listed_messages は朝（投稿）と記事化（更新で通数が増えたとき）の両方が
     # 書く。両方が保存する outbox に置く。
     "outbox": ("pending", "listed_messages", "weekly_posted", "weekly_unsaved",
-               "daily_unsaved", "redo", "knowledge_pending", "usage", "usage_warned"),
+               "daily_unsaved", "redo", "knowledge_pending", "usage", "usage_warned", "sales"),
 }
 
 STATE_DIR = "state"

@@ -13,7 +13,7 @@ from time import monotonic
 from time import sleep as real_sleep
 from typing import Any
 
-from . import blocks, collect, discover, extract, interest, knowledge, note, organize, reactions, short
+from . import blocks, collect, craft, discover, extract, interest, knowledge, note, organize, reactions, sale, short
 from . import slack as slack_io
 from . import vault
 from .pipeline import Run
@@ -58,6 +58,10 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     #    フィードは過去分を千件単位で載せることがあり、ここで絞らないと
     #    本文取得が15分の枠に収まらない。
     since = state.last_success_at or organize.default_window_start(run.date_str)
+    # セールの記事は話題にせず、日程だけを読み取って予告に使う（src/sale.py。前日より古い記事も見る）
+    sales_due = sale.update(run, state, [a for a in articles if a.category == sale.CATEGORY])
+    articles = [a for a in articles if a.category != sale.CATEGORY]
+
     articles, outside = organize.within_window(
         articles, since, per_source=state.source_success_at)
     if outside:
@@ -101,12 +105,18 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
         carryover_days=int(config.get("limits.carryover_days", 7)))
     if expired:
         run.note_status(f"繰り越し: 期限切れの{expired}件を候補から外しました")
-    articles, unwanted = interest.select(run, articles, carryover, profile=reader_profile(config))
+    articles, unwanted, techniques = interest.select(run, articles, carryover, profile=reader_profile(config))
     carryover = [s for s in carryover if s.id not in unwanted]
 
     # 5. 本文取得（4段のフォールバック）
     started = monotonic()
-    articles = extract.extract_all(run, articles)
+    # 動画に入らない制作の手法も、本文だけは取って知識に残す（src/craft.py）
+    listed = {a.id for a in articles}
+    stash = [a for a in techniques if a.id not in listed]
+    techniques_ids = {a.id for a in techniques}
+    extracted = extract.extract_all(run, articles + stash)
+    articles = [a for a in extracted if a.id in listed]
+    techniques = [a for a in extracted if a.id in techniques_ids]
     extract_seconds = monotonic() - started
 
     # 6. カテゴリの上書き
@@ -225,7 +235,9 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
     posted = []
     if short.enabled(config):
         posted = short.run_daily(run, state, shown=shown, articles_by_id=articles_by_id,
-                                 labels=labels)
+                                 labels=labels,
+                                 notices=[{**sale.notice(state.sales[k], run.date_str), "key": k, "stage": stage}
+                                          for k, stage in sales_due])
         for result in posted:
             slack_io.remember_list_message(state, run.date_str, result)
     if not posted:
@@ -312,6 +324,9 @@ def run_morning(run: Run, state: State) -> dict[str, Any]:
                 # 全体の新しい時点が使われ、障害中の記事が落ちる。今回の窓の
                 # 始まりを「このソースの前回成功時点」として残す
                 state.source_success_at[source] = since
+    # 制作の手法を知識に残す。動画は届いているので、朝の処理の残り時間でだけ AI に頼む
+    craft.save(run, state, techniques, until=run.began + 95 * 60,
+               notes={a.id: note.article_path(a) for a in techniques if a.id in persisted})
     run.flush_notifications()
 
     return {

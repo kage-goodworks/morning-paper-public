@@ -83,11 +83,18 @@ def wrong_numbers(text: str, source: str) -> list[str]:
 _SALE = re.compile(r"セール(?!ス)|お買い得|特価|クーポン|[%％]\s*(?:オフ|OFF|還元)|円引き|半額")
 
 
-def is_sale(titles: str) -> bool:
+#: 安売りでも知らせる物（本人の要望、2026-12-23）
+_WANTED_SALE = re.compile(r"CPU|Ryzen|Core Ultra|GPU|GeForce|RTX|Radeon|グラフィックボード|グラボ|メモリ|DDR[45]|SSD"
+                          r"|モニタ|ディスプレイ|チェア|椅子|キーボード", re.I)
+
+
+def is_sale(titles: str, code: str = "") -> bool:
     """題名が安売りの話題か。読み上げには選ばず「ほかにも」だけに出す。純粋関数。
 
     本文は見ない（記事の途中に広告の語が混じる）。偽クーポンの詐欺などの注意喚起は安売りではない。
     """
+    if code in ("gadget", "keyboard") and _WANTED_SALE.search(titles or ""):
+        return False
     return bool(_SALE.search(titles or "")) and not re.search(r"詐欺|偽|注意", titles) \
         and not _SECURITY.search(titles)
 
@@ -300,7 +307,7 @@ def topic_kind(title: str, code: str = "", category: str = "") -> str:
     """話題の分野（world / hobby / security / ai / dev / life。分からなければ空）。題名の語を先に見る。純粋関数。"""
     if code == "world" and _AI_NAMES.search(title):
         return "ai"                         # 一般ニュースに載った Claude などの話は AI の章で話す
-    if code in ("world", "hobby"):          # 「人権侵害」などを IT の話題に混ぜない
+    if code in ("world", "hobby", "music"):          # 「人権侵害」などを IT の話題に混ぜない
         return code
     if _SECURITY.search(title):
         return "security"

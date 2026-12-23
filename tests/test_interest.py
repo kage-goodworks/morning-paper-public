@@ -34,7 +34,7 @@ def make_run(reply, **rule):
                                  "fallback_per_source": 1, **rule}}}
     llm = LLM(reply)
     return SimpleNamespace(config=config, clients=SimpleNamespace(llms={"gemini": llm}),
-                           guarded=guarded, note_status=notes.append, notes=notes, llm=llm)
+                           guarded=guarded, note_status=notes.append, notes=notes, llm=llm, late=lambda minutes: False)
 
 
 def rows(article, *titles, source="a", category="hobby"):
@@ -77,7 +77,7 @@ def test_select_keeps_only_what_fits(article, story):
     old = [story(id="s_1", title="絵コンテツール", category="hobby"),
            story(id="s_2", title="刀のイベント", category="hobby"), story(id="s_3", title="別分野")]
     run = make_run(scores(10, 95, 70, 80, 20))
-    kept, dropped = interest.select(run, arts, old, profile=PROFILE)
+    kept, dropped, _ = interest.select(run, arts, old, profile=PROFILE)
     assert [a.title for a in kept] == ["UE 5.9 公開", "Blender の作り方", "AI の話"]
     assert dropped == {"s_2"}
     assert "4. 絵コンテツール" in run.llm.prompts[0] and "AI の話" not in run.llm.prompts[0]
@@ -85,7 +85,7 @@ def test_select_keeps_only_what_fits(article, story):
 
 def test_blocked_words_apply_to_every_category(article, story):
     arts = rows(article, "ちいかわの新商品", "普通の話", category="world")
-    kept, dropped = interest.select(make_run(""), arts, [story(id="s_9", title="映画ちいかわ")], profile=PROFILE)
+    kept, dropped, _ = interest.select(make_run(""), arts, [story(id="s_9", title="映画ちいかわ")], profile=PROFILE)
     assert [a.title for a in kept] == ["普通の話"] and dropped == {"s_9"}
 
 
@@ -108,14 +108,14 @@ def test_choose_leaves_room_for_play(article):
 def test_falls_back_to_newest(article, story, reply):
     arts = rows(article, "新しい", "古い", "もっと古い", "ちいかわ") + rows(article, "b", source="b")
     run = make_run(reply)
-    kept, dropped = interest.select(run, arts, [story(id="s_1", title="前日", category="hobby")], profile=PROFILE)
+    kept, dropped, _ = interest.select(run, arts, [story(id="s_1", title="前日", category="hobby")], profile=PROFILE)
     assert [a.title for a in kept] == ["新しい", "b"] and dropped == set()
     assert any(n and "新しい順" in n for n in run.notes)
 
 
 def test_no_profile_does_not_ask(article):
     run = make_run(scores(90))
-    kept, _ = interest.select(run, rows(article, "x", "y"), [], profile="")
+    kept, _, _ = interest.select(run, rows(article, "x", "y"), [], profile="")
     assert [a.title for a in kept] == ["x"] and not run.llm.prompts
 
 
@@ -130,3 +130,17 @@ def test_real_config_has_sources_for_pick():
     config = load()
     for category in config.get("pick"):
         assert [s for s in config.get("sources") if s["category"] == category and s.get("max_items")]
+
+
+def test_unpicked_techniques_are_returned(article):
+    arts = rows(article, "新作", "手法A", "手法B", "手法C")
+    run = make_run(json.dumps({"scores": {"1": [90, "play"], "2": [80, "make"], "3": [45, "make"], "4": [20, "make"]}}),
+                   save_make=40)
+    kept, _, craft = interest.select(run, arts, [], profile=PROFILE)
+    assert [a.title for a in kept] == ["新作", "手法A"]
+    assert {a.title for a in craft} == {"手法A", "手法B"}
+
+
+def test_artists_come_from_the_profile():
+    assert interest.artists("追う歌手: 甲。、Ann 歌手") == ["甲。", "Ann 歌手"]
+    assert interest.artists("歌手の話") == []

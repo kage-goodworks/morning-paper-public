@@ -33,9 +33,9 @@ models:
     translate: [gemini-flash-lite-latest, gemini-3.5-flash-lite, gemini-flash-latest]
 
 categories:
-  order: [world, ai, lang, devtools, infra, industry, security, gadget, keyboard, career, hobby]
+  order: [world, ai, lang, devtools, infra, industry, security, gadget, keyboard, career, music, hobby]
   # この分野の情報源の記事は、見出しの語で別の分野へ移さない
-  fixed: [world, hobby]
+  fixed: [world, hobby, music]
   labels:
     ai: AI・機械学習
     lang: 言語・フレームワーク
@@ -48,6 +48,8 @@ categories:
     career: 学習・キャリア
     world: 世の中
     hobby: ゲーム・アニメ・3D
+    music: 音楽
+    craft: 制作の手法        # 知識ノートだけで使う（src/craft.py）
     other: その他
   # 見出しのキーワードによる上書き。ソース既定より優先する。
   keywords:
@@ -102,7 +104,7 @@ auto_retry:
 
 limits:
   per_category: 12
-  per_category_by: { world: 24, hobby: 14 }   # 分野ごとの例外
+  per_category_by: { world: 24, hobby: 20, music: 8, gadget: 16 }   # 分野ごとの例外
   carryover_days: 7
   listed_days: 90            # 一覧に出した話題をstate.jsonに残す日数。Slackの履歴が90日
   articles_per_request: 5
@@ -120,8 +122,28 @@ limits:
 # 好みで選ぶ分野（2026-12-23）。題名を AI が 0〜100 で採点し、min_score 以上を高い順に keep 件まで残す。
 # max_make は、作る人向けの話（道具・作り方）の上限。残りは遊ぶ・見る話にあてる。
 # 好みは非公開の profile.md に書く。AI が答えない日は、情報源ごとに fallback_per_source 件を新しい順に取る
+# save_make 点以上の「作る人向けの話」は、動画に入らなくても知識ノートに残す（src/craft.py）
 pick:
-  hobby: { keep: 14, min_score: 60, per_source: 5, max_make: 8, fallback_per_source: 3 }
+  hobby:
+    keep: 20
+    min_score: 60
+    per_source: 6
+    max_make: 10
+    fallback_per_source: 2
+    save_make: 40
+    guide: "AI のモデルや汎用の AI ツールの発表は、別の章で扱うので 30 以下にする。AI を使って作ったゲーム・3D・映像作品の話は別で、高くする。"
+  music:
+    keep: 8
+    min_score: 60
+    per_source: 5
+    fallback_per_source: 1
+    guide: "追う歌手本人のライブ・チケット・新曲は 85 以上。名前が1回出るだけの番組や共演者の話は 40 以下。"
+  gadget:
+    keep: 16
+    min_score: 50
+    per_source: 4
+    fallback_per_source: 3
+    guide: "AI・OS・ソフトの大きな発表は、ガジェットでなくても 60 以上にする。PC 部品・モニター・椅子・キーボードの大きな値下げは 60〜80。それ以外の値下げと、買い物の紹介だけの記事は 30 以下。"
 
 retry:
   attempts: 3
@@ -187,6 +209,19 @@ sources:
   - { id: moguravr,        type: rss, url: "https://www.moguravr.com/feed/",                                    category: hobby,    fulltext: false, max_items: 10 }
   - { id: vrlife,          type: rss, url: "https://vr-lifemagazine.com/feed/",                                 category: hobby,    fulltext: false, max_items: 5 }
   - { id: animeanime,      type: rss, url: "https://animeanime.jp/rss20/index.rdf",                             category: hobby,    fulltext: false, max_items: 12 }
+  - { id: gamespark,      type: rss, url: "https://www.gamespark.jp/rss20/index.rdf", category: hobby, fulltext: false, max_items: 25 }
+  - { id: denfami,        type: rss, url: "https://news.denfaminicogamer.jp/feed", category: hobby, fulltext: false, max_items: 15 }
+
+  # --- 音楽（2026-12-23 追加） --------------------------------------------------------
+  # 追う歌手の名前は公開しない。profile.md の「追う歌手:」の行から1人ずつ検索する
+  - { id: artists,        type: search, engine: google, from_profile: true, category: music, max_items: 50 }
+  - { id: natalie_music,  type: rss, url: "https://natalie.mu/music/sitemap/google_news", category: music, fulltext: false, max_items: 90 }
+  - { id: lisani,         type: rss, url: "https://www.lisani.jp/feed/", category: music, fulltext: false, max_items: 10 }
+
+  # --- 大型セールの予告（2026-12-23 追加。話題にはせず、日程だけ読み取る。src/sale.py） ----
+  - { id: s_amazon,       type: search, query: "Amazon 次のセール いつ", category: sale }
+  - { id: s_amazon2,      type: search, query: "Amazon 初売り セール 開催", category: sale }
+  - { id: s_aliexpress,   type: search, query: "AliExpress セール 日本", category: sale }
 
   # --- AI・機械学習 ---------------------------------------------------------
   - { id: openai_news,     type: rss, url: "https://openai.com/news/rss.xml",                            category: ai,       fulltext: false }
@@ -228,6 +263,10 @@ sources:
   - { id: theverge,        type: rss, url: "https://www.theverge.com/rss/index.xml",                     category: gadget,   fulltext: false }
   - { id: mado_no_mori,    type: rss, url: "https://forest.watch.impress.co.jp/data/rss/1.0/wf/feed.rdf", category: gadget,  fulltext: false }
   - { id: gizmodo_jp,      type: rss, url: "https://www.gizmodo.jp/index.xml",                          category: gadget,   fulltext: false }
+  - { id: akiba_pc,       type: rss, url: "https://akiba-pc.watch.impress.co.jp/data/rss/1.0/ah/feed.rdf", category: gadget, fulltext: false, max_items: 12 }
+  - { id: kakaku,         type: rss, url: "https://news.kakaku.com/prdnews/rss.asp", category: gadget, fulltext: false, max_items: 12 }
+  - { id: roomie,         type: rss, url: "https://www.roomie.jp/feed/", category: gadget, fulltext: false, max_items: 12 }
+  - { id: kaden_watch,    type: rss, url: "https://kaden.watch.impress.co.jp/data/rss/1.0/kdw/feed.rdf", category: gadget, fulltext: false, max_items: 8 }
 
   # --- キーボード -----------------------------------------------------------
   # Reddit は未認証だとレート制限（HTTP 429）に当たりやすい。落ちた日に
@@ -251,6 +290,13 @@ sources:
   - { id: stackoverflow,   type: rss, url: "https://stackoverflow.blog/feed/",                           category: career,   fulltext: false }
   - { id: hatena_it,       type: rss, url: "https://b.hatena.ne.jp/hotentry/it.rss",                     category: career,   fulltext: false }
 
+  # 検索（Bing ニュースのフィード）。専門のサイトだけでは拾いにくい話題を足す。
+  # 同じ記事は先に並ぶ方が残るので、専門のフィードの分野を優先するために最後に置く
+  - { id: s_aigame,       type: search, query: "AI ゲーム 個人開発", category: hobby, max_items: 8 }
+  - { id: s_aivideo,      type: search, query: "生成AI 映像作品 YouTube", category: hobby, max_items: 8 }
+  - { id: s_indie,        type: search, query: "インディーゲーム Steam 話題", category: hobby, max_items: 8 }
+  - { id: s_anime,        type: search, query: "アニメ 注目 放送開始", category: hobby, max_items: 8 }
+
 # 毎日の成果物＝ニュースのまとめ動画（縦 1080x1920、1日1本、10〜25分。src/short.py）。
 # 本人だけが見る（2026-12-21）。記事の写真を使うので、YouTube などには公開しない。
 # 本人の方針（2026-12-18）: 記事化はせず、毎朝この動画だけを一覧のチャンネルに出す。
@@ -266,7 +312,7 @@ short:
   voicevox_speaker: 3      # ずんだもん（ノーマル）。クレジット「VOICEVOX:ずんだもん」を出す
   voicevox_rate: 9.6       # 1秒あたりのモーラ数。文ごとに速さをこれにそろえる
   photos: true            # 記事の写真を出す。動画を公開するときは必ず false にする
-  max_minutes: 25         # 動画の長さの上限の目安。あふれた話題は「ほかにも」へ回す
+  max_minutes: 28         # 動画の長さの上限の目安。あふれた話題は「ほかにも」へ回す
   workers: 3              # 同時に作る章の数
   budget_minutes: 68      # この時間を過ぎたら次の章を作らない（朝の処理は115分で打ち切られる）
   grace_minutes: 12       # 作りかけの章を待つ時間。過ぎたらやめ、できた章だけをつなぐ

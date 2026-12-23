@@ -44,6 +44,10 @@ def extract_one(run: Run, article: Article,
         article.errors.append(SKIPPED_DEADLINE)
         return article
 
+    if article.url.startswith("https://news.google.com/"):
+        article.extracted_by = "none"       # 中継のページで、本文は無い（題名とリンクだけ使う）
+        return article
+
     if _is_youtube(article):
         # 動画ごとの失敗は Slack へ通知しない。Gemini は非公開・メンバー限定・
         # 年齢制限・配信前の動画を「403 PERMISSION_DENIED」で断る。鍵の問題では
@@ -108,15 +112,15 @@ def repeated_bodies(articles: list[Article]) -> int:
     return sum(n for n in counts.values() if n >= SAME_BODY_LIMIT)
 
 
-def extract_all(run: Run, articles: list[Article]) -> list[Article]:
+def extract_all(run: Run, articles: list[Article], seconds: float | None = None) -> list[Article]:
     """並列で本文を埋める。朝のジョブを15分以内に収めるため（NFR-6）。
 
     全体に時間の上限を置く。期限を過ぎた記事は見出しと出典URLだけで
     一覧に載せ、その旨を `取得状況` に書く。**本文が無くても一覧は出す**
     （縮退の原則）。
     """
-    budget = float(run.config.get("limits.extract_seconds",
-                                  DEFAULT_EXTRACT_SECONDS))
+    budget = seconds or float(run.config.get("limits.extract_seconds",
+                                             DEFAULT_EXTRACT_SECONDS))
     deadline = time.monotonic() + budget
     with ThreadPoolExecutor(max_workers=8) as pool:
         out = list(pool.map(lambda a: extract_one(run, a, deadline), articles))

@@ -32,5 +32,5 @@ class MockFeedClient:
             default_category=source.get("category") or "industry",
             fulltext=bool(source.get("fulltext")),
             origin=source.get("origin") or "config",
-            kind="gallery" if source.get("type") == "gallery" else "article",
+            kind=source["type"] if source.get("type") in ("gallery", "search") else "article",
         )

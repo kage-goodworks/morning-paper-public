@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 
+from .interest import artists
 from .models import Article
 from .pipeline import Run
+from .write import reader_profile
 
 TIMEOUT_SECONDS = 20
+#: 追う歌手1人（検索語1つ）につき、採点に出す数の上限
+PER_ARTIST = 6
 
 #: GitHub Releases の記事に付くソースid（parsers/releases.py と揃える）
 RELEASES_SOURCE = "github_releases"
@@ -19,7 +24,13 @@ RELEASES_SOURCE = "github_releases"
 
 def collect(run: Run) -> list[Article]:
     """全ソースから記事を集める。失敗したソースは飛ばす。"""
-    sources = list(run.config.get("sources", []) or [])
+    sources = []
+    for source in run.config.get("sources", []) or []:
+        if source.get("from_profile"):      # 追う歌手。名前は非公開の profile.md から読む
+            sources += [{**source, "query": query, "must": query.split()[0]}
+                        for query in artists(reader_profile(run.config))]
+        else:
+            sources.append(source)
     for channel in run.config.get("youtube", []) or []:
         sources.append({**channel, "type": "youtube",
                         "category": channel.get("category", "ai")})
@@ -41,8 +52,14 @@ def collect(run: Run) -> list[Article]:
 
     for source, result in zip(sources, results):
         if result is None:
-            skipped.append(str(source.get("id")))
+            if str(source.get("id")) not in skipped:
+                skipped.append(str(source.get("id")))
             continue
+        if source.get("must"):              # 検索は、名前の出てこない記事も返す
+            word = re.compile(rf"(?<![A-Za-z]){re.escape(source['must'])}(?![A-Za-z])")     # 別の英単語の一部を名前と間違えない
+            # 1人の話題が多い日に、ほかの歌手の分まで上限で落とさない
+            result = sorted((a for a in result if word.search(a.title)),
+                            key=lambda a: a.published_at, reverse=True)[:PER_ARTIST]
         articles.extend(result)
 
     if skipped:

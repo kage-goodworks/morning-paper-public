@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import time
 import traceback
 
 from dataclasses import dataclass, field
@@ -73,6 +74,8 @@ class Run:
     #: **モック実行ではリポジトリを書き換えない。**`out/` を指す。
     #: 本番ではリポジトリ直下を指し、Actions がcommitして持ち回す。
     data_dir: Path | None = None
+    #: 朝の処理を始めた時刻（monotonic）。無くてもよい仕事を、遅れている日に省くため
+    began: float = field(default_factory=time.monotonic)
     status: list[str] = field(default_factory=list)
     #: 今回取得できなかったソースのid（collect が入れる）
     failed_sources: list[str] = field(default_factory=list)
@@ -85,6 +88,10 @@ class Run:
     #: チャンネルではなく一覧のスレッドへ出す。一覧のチャンネルを一覧だけに
     #: 保つため（本人の要望、2026-10-02。通知そのものは残す）
     notice_thread_ts: str | None = None
+
+    def late(self, minutes: float) -> bool:
+        """始めてから `minutes` 分を過ぎたか。"""
+        return time.monotonic() - self.began > minutes * 60
 
     def save_point(self, label: str) -> None:
         """外への書き込みの直後に呼ぶ。失敗しても処理は止めない。"""

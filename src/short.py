@@ -948,7 +948,7 @@ def knowledge_entries(script: dict, cands: list[Candidate], *, date_str: str) ->
         cand = by_id.get(item["story_id"])
         if cand is None or not item["facts"]:
             continue
-        if not item.get("mine") and (cand.code in ("world", "hobby")
+        if not item.get("mine") and (cand.code in ("world", "hobby", "music")
                                      or float(item.get("score") or 0) < KNOWLEDGE_SCORE):
             continue
         out.append(knowledge.Entry(
@@ -968,14 +968,26 @@ def post_text(date_str: str) -> str:
     return f":clapper: {int(m)}/{int(d)} のニュース総まとめ\n音声: {CREDIT}"
 
 
-def _link(title: str, cand: Candidate | None) -> str:
+def _link(title: str, cand: Candidate | None, url: str = "") -> str:
     safe = safety.slack_escape(title[:200])
-    url = cand.urls[0] if cand and cand.urls else ""
+    url = url or (cand.urls[0] if cand and cand.urls else "")
     # 1ブロックは3000字まで。長すぎる URL はリンクにしない（その分野の一覧ごと送れなくなる）
     if not safety.is_fetchable(url) or re.search(r"[|<>\s]", url) or len(url) > 1000:
         return safe
     link = f"<{url.replace('&', '&amp;')}|{safe.replace('|', '｜')}>"
     return link if len(link) <= 2000 else safe
+
+
+def listen_link(title: str) -> str:
+    """曲の話題に添える「聴く」リンク（YouTube の検索）。曲名が分からなければ空。純粋関数。
+
+    曲そのものは動画に入れない（権利のある音源を切り出して使えない）ので、公式の動画へ行けるようにする。
+    """
+    song = re.search(r"[「『“\"]([^」』”\"]{1,40})[」』”\"]", title)
+    if not song:
+        return ""
+    query = urllib.parse.quote(f"{re.split(r'[、，,「『“ ]', title)[0][:30]} {song[1]}")
+    return f" （<https://www.youtube.com/results?search_query={query}|聴く>）"
 
 
 def _clock(seconds: float) -> str:
@@ -994,6 +1006,10 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800,
     by_id = {c.story_id: c for c in cands}
     out = []
     for i, short in enumerate(script["shorts"], start=1):
+        if short.get("notices"):
+            text = "*セールのお知らせ*\n" + "\n".join("• " + _link(n["title"], None, n["url"]) for n in short["notices"])
+            out.append(("セールのお知らせ", [{"type": "section", "text": {
+                "type": "mrkdwn", "text": text[:3000], "verbatim": True}}]))
         if not short["entries"] and not short["more"]:
             continue                            # 今日のポイント
         title = safety.slack_escape(short["genre"])
@@ -1004,7 +1020,8 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800,
             cand = by_id.get(e["story_id"])
             at = times[1].get(e["story_id"])
             rows.append("• " + (f"`{_clock(at)}` " if at is not None else "")
-                        + _link(cand.title if cand else e["caption"], cand))
+                        + _link(cand.title if cand else e["caption"], cand)
+                        + (listen_link(cand.title) if cand and cand.code == "music" else ""))
         if short["more"]:
             rows.append("*動画では見出しだけのもの*")
             rows += ["• " + _link(m["title"], by_id.get(m["story_id"])) for m in short["more"]]
@@ -1136,7 +1153,7 @@ def attach_replies(state, date_str: str, thread_ts: str) -> None:
 
 
 def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, Any],
-              labels: dict[str, str]) -> list[dict]:
+              labels: dict[str, str], notices: list[dict] | None = None) -> list[dict]:
     """朝の処理の最後に、動画を作って一覧のチャンネルへ1通で出す。知識ノートも積む。
 
     出せたら投稿の結果（ts 付き）を1つ入れたリストを返す。1本も作れなければ空リスト
@@ -1180,6 +1197,7 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 台本を書けませんでした")
     if script is None:
         return []
+    digest.add_notices(script, notices or [])
     if maker is None:
         keep_script(config.root, run.date_str, script)     # 本番だけ（モックは本物の state に触らない）
     run.note_status(f"動画: 台本を書いたモデル {script['model'] or '不明'}"
@@ -1260,6 +1278,10 @@ def run_daily(run, state, *, shown: dict[str, list], articles_by_id: dict[str, A
         default=None, status="動画: 投稿できませんでした")
     if not posted:
         return []                   # 届いたかどうか分からない。残した一覧は次の実行が確かめる
+    if 1 in made:                   # 予告は最初の章に入れている。届いたらすぐ覚え、同じ予告を重ねない
+        for item in notices or []:
+            state.sales[item["key"]]["told"] = item["stage"]
+    run.save_point("動画の投稿の直後")
     told = sum(len(shorts[n - 1]["entries"]) for n in made)
     minutes = sum(v["seconds"] for v in made.values()) / 60
     run.note_status(f"動画: {told}件を約{minutes:.0f}分の1本にまとめて投稿しました"

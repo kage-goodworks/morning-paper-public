@@ -217,7 +217,7 @@ ACCENTS = {
     "ai": "#1f4e79", "lang": "#2e6b3f", "devtools": "#6b3fa0",
     "infra": "#0b6e7a", "industry": "#8a4b1f", "security": "#a32626",
     "gadget": "#b3651a", "keyboard": "#4a5a6a", "career": "#7a5a00",
-    "world": "#34495e", "hobby": "#9c2f6d",
+    "world": "#34495e", "hobby": "#9c2f6d", "music": "#7a3b8f",
 }
 DEFAULT_ACCENT = "#1f4e79"
 

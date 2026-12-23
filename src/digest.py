@@ -32,8 +32,19 @@ CHAPTERS = [
     ("security", "セキュリティ"),
     ("industry", "IT業界・仕事"),
     ("life", "ガジェット"),
+    ("music", "音楽"),
     ("hobby", "ゲーム・アニメ・3D"),
 ]
+#: 章ごとに足す指示（本人の要望、2026-12-23）
+CHAPTER_RULES = {
+    "ガジェット": "【この章】何が便利になるか、いくらかを言う。PC 部品・モニター・椅子・キーボードの値下げは"
+                  "skip にせず、値下げ後の価格と、いつまでかを言う。",
+    "音楽": "【この章】ライブなら日程・会場、チケットなら受付や発売の日を、本文にあれば必ず言う。"
+            "本文の無い話題は、題名にあることだけを small で言う。曲やアルバムなら、曲名・配信日・何の主題歌かを言う。チケットの受付は宣伝として skip にしない。",
+    "ゲーム・アニメ・3D": "【この章】ゲームの新作は、どんなジャンルで、何が新しい遊びなのかを最初に言う。"
+                          "人気の話なら、評価や売れた数などの根拠を言う。個人や少人数が作ったもの、AI を使ったものなら、"
+                          "そのことも言う。アニメは、放送や公開の日と、どこが注目されているかを言う。",
+}
 
 #: Gemini に1回で渡す話題の数。1件の台本は400トークンほど
 BATCH = 15
@@ -53,6 +64,8 @@ MAYBE_PRICED = ("ai", "dev", "industry")
 ALIKE, MAX_ALIKE = 0.14, 20
 #: 同時に頼む数
 PARALLEL = 3
+#: 本文が無くても話す音楽の話題の、題名の長さの下限
+TITLE_ONLY = 24
 #: 大きさごとの文の数。(下限, 上限)
 SIZES = {"big": (3, 4), "normal": (2, 3), "small": (2, 2)}
 #: 読み上げの速さの目安（字/秒）。動画の長さの見積りに使う
@@ -106,6 +119,7 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         "number にも入れる（例: 「4,580円」。セールなら値下げ後の価格）。無料なら「無料」と言う。",
         "【日付】本文の「明日（12月24日）」のような語は、記事が出た日から見た言い方で、この動画の日とは"
         "ずれる。「明日」「今日」「昨日」とは言わず、かっこの中の日付で言う。日付が分からなければ言わない。",
+        *([CHAPTER_RULES[genre]] if genre in CHAPTER_RULES else []),
         f"【1文の長さ】どの文も15〜32字（長くても{MAX_SENTENCE_LENGTH}字）。長くなるなら2文に分ける。",
         "【ずんだもん口調】語尾は「〜のだ」「〜なのだ」。事件・事故・災害・訃報では、ふざけず淡々と。"
         "事実・数字・固有名詞は渡した本文どおり。誇張しない。推測は書かない。本文から分からない"
@@ -227,7 +241,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
         if sid not in by_id or sid in used:
             continue
         cand = by_id[sid]
-        if script_check.is_sale(_titles(cand)):
+        if script_check.is_sale(_titles(cand), cand.code):
             used.add(sid)
             continue
         item = _speak(item, cand)
@@ -488,6 +502,14 @@ def assemble(items: list[tuple[str, dict]], cands: list[Candidate], *, date_str:
                         "more": []}, *chapters]}
 
 
+def add_notices(script: dict, notices: list[dict]) -> None:
+    """セールの予告を、動画の最初（今日のポイントの後）に入れる。"""
+    if notices:
+        opening = script["shorts"][0]
+        opening["parts"] += [{**_say(n), "kind": "next"} for n in notices]
+        opening["notices"] = [{"title": n["title"], "url": n["url"]} for n in notices]
+
+
 def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "",
                  topics: list[str] | None = None, until: float | None = None,
                  limit_minutes: float = 25.0) -> dict:
@@ -496,7 +518,10 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
     `until`（monotonic）を過ぎたら、まだ頼んでいないまとまりと書き直しは頼まない。
     """
     # 本文が無い・別の記事の本文が付いた話題は、話す中身が無いので見出しだけにする
-    batches = plan([c for c in cands if script_check.has_own_body(_titles(c), c.excerpt)])
+    # 追う歌手の話題は、検索が題名しか返さない。題名に中身があるので、その範囲で話す
+    batches = plan([c for c in cands if script_check.has_own_body(_titles(c), c.excerpt)
+                    or c.code == "music" and not c.excerpt.strip()
+                    and max(map(len, [c.title, *c.article_titles])) >= TITLE_ONLY])
     if not batches:
         raise NonRetryable("本文のある話題が無い")
 

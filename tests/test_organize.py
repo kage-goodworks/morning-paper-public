@@ -554,3 +554,12 @@ def test_途中で切れた記事の出力は使わない(monkeypatch):
     assert gem.complete("p", "translate") == "本文"
     monkeypatch.setattr(http, "post_json", reply("STOP"))
     assert gem.complete("p", "write") == "本文"
+
+
+def test_broken_link_in_the_body_does_not_stop_the_morning(article, story):
+    from src.organize import build_stories
+    row = article(title="まったく別の話", outbound_links=["https://[壊れた", "https://example.org/old"])
+    old = story(id="s_1", title="昨日の話題")
+    stories, merged = build_stories([row], [old], today="2026-12-24",
+                                    article_urls={"s_1": ["https://example.org/old"]})
+    assert merged == 1

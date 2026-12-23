@@ -50,6 +50,7 @@ CATEGORY_TOPIC = {
     "keyboard": "topic/development",
     "career": "topic/development",
     "hobby": "topic/development",
+    "music": "topic/development",
 }
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+", re.M)

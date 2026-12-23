@@ -14,6 +14,8 @@ from ..parsers import feed as feed_parser
 from ..parsers import youtube_api
 from . import http
 
+SEARCH_API = "https://www.bing.com/news/search"
+GOOGLE_NEWS = "https://news.google.com/rss/search"
 YOUTUBE_API = "https://www.googleapis.com/youtube/v3/playlistItems"
 
 
@@ -25,6 +27,11 @@ class RealFeedClient:
 
     def fetch_articles(self, source: dict[str, Any]) -> list[Article]:
         url = str(source.get("url") or "")
+        if source.get("type") == "search" and source.get("query"):
+            url = GOOGLE_NEWS + "?" + urllib.parse.urlencode({
+                "q": f"{source['query']} when:2d", "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            }) if source.get("engine") == "google" else SEARCH_API + "?" + urllib.parse.urlencode({
+                "q": source["query"], "format": "rss", "setlang": "ja", "cc": "JP", "qft": 'sortbydate="1"'})
         if not url:
             return []
         if source.get("type") == "youtube":
@@ -38,7 +45,7 @@ class RealFeedClient:
             default_category=str(source.get("category") or "industry"),
             fulltext=bool(source.get("fulltext")),
             origin=str(source.get("origin") or "config"),
-            kind="gallery" if source.get("type") == "gallery" else "article",
+            kind=source["type"] if source.get("type") in ("gallery", "search") else "article",
         )
 
     def _fetch_youtube_api(self, source: dict[str, Any]) -> list[Article] | None:

@@ -380,8 +380,13 @@ def _matches(article: Article, story: Story, article_urls: dict[str, list[str]],
     # 使われるので、無関係な話題へ統合される（2026-11-06）
     known = {normalize_url(u) for u in article_urls.get(story.id, [])}
     host = _host(article.url)
-    return any(normalize_url(link) in known for link in article.outbound_links
-               if _host(link) != host)
+    for link in article.outbound_links:
+        try:
+            if _host(link) != host and normalize_url(link) in known:
+                return True
+        except ValueError:          # 本文の中の壊れたリンクで、朝の処理を止めない
+            continue
+    return False
 
 
 def build_stories(articles: list[Article], carryover: list[Story], *,
