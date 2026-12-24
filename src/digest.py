@@ -37,8 +37,10 @@ CHAPTERS = [
 ]
 #: 章ごとに足す指示（本人の要望、2026-12-23）
 CHAPTER_RULES = {
-    "ガジェット": "【この章】何が便利になるか、いくらかを言う。PC 部品・モニター・椅子・キーボードの値下げは"
-                  "skip にせず、値下げ後の価格と、いつまでかを言う。",
+    "ガジェット": "【この章】商品は、メーカー名と商品名を speech で必ず言う。何が便利になるか、だれに向くか、いくらかを言う。値下げの記事は skip にせず、"
+                  "元の値段・今の値段・いつまでかを言う。本文に「チャンネル:」がある話題は YouTube の動画。"
+                  "だれのおすすめかを最初に言い、すすめる理由を言う（弱い点は、本文にあるときだけ）。メーカーの提供品なら、そう言う。"
+                  "商品が2つ以上なら size は big にし、speech では一番の推しと値段を言って、残りは products に任せる。",
     "音楽": "【この章】ライブなら日程・会場、チケットなら受付や発売の日を、本文にあれば必ず言う。"
             "本文の無い話題は、題名にあることだけを small で言う。曲やアルバムなら、曲名・配信日・何の主題歌かを言う。チケットの受付は宣伝として skip にしない。",
     "ゲーム・アニメ・3D": "【この章】ゲームの新作は、どんなジャンルで、何が新しい遊びなのかを最初に言う。"
@@ -74,6 +76,10 @@ CHARS_PER_SECOND = 7.0
 
 def chapter_of(cand: Candidate) -> str:
     """話題の入る章の種類。純粋関数。"""
+    if cand.code == "gadget" and any("//forest.watch.impress.co.jp/" in u for u in cand.urls):
+        # 窓の杜はソフトの記事。ガジェットの章を商品の話に空ける
+        kind = script_check.topic_kind(_titles(cand))
+        return kind if kind in ("ai", "security") else "dev"
     kind = script_check.topic_kind(_titles(cand), cand.code, cand.category)
     return kind if kind in dict(CHAPTERS) else "industry"
 
@@ -116,7 +122,11 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         "調査・検証・レビュー・解説の記事なら、その結果や結論を言う。"
         "ランキング・投票なら、本文にある1位や上位の名前を言う。",
         "【価格】商品・ゲーム・ソフト・サービスの話題で、本文に価格（円・ドル）があれば、speech で必ず言い、"
-        "number にも入れる（例: 「4,580円」。セールなら値下げ後の価格）。無料なら「無料」と言う。",
+        "number にも入れる（例: 「4,580円」）。無料なら「無料」と言う。値引きがあり、元の値段も本文にあれば、"
+        "number は今の値段、was は元の値段にし、speech で両方言う（例: 「9,990円が、今は7,490円なのだ。」）。"
+        "元の値段が本文に無ければ was は空文字。計算や推測で出さない。",
+        "【products】1つの話題で商品を2つ以上すすめているときだけ、5つまで入れる。name は24字以内の商品名、"
+        "price は今の値段、was は元の値段。本文に無い値段は空文字。それ以外の話題は空の配列。",
         "【日付】本文の「明日（12月24日）」のような語は、記事が出た日から見た言い方で、この動画の日とは"
         "ずれる。「明日」「今日」「昨日」とは言わず、かっこの中の日付で言う。日付が分からなければ言わない。",
         *([CHAPTER_RULES[genre]] if genre in CHAPTER_RULES else []),
@@ -143,7 +153,8 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         "",
         "次の JSON だけを返してください（前後に説明を書かない）。",
         '{"items": [{"story_id": "s_xxxxxx", "size": "normal", "score": 60, "mine": false,',
-        '   "headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "note": "補足",',
+        '   "headline": "塊1/塊2", "emphasis": "大事な語", "number": "", "was": "", "note": "補足",',
+        '   "products": [{"name": "商品名", "price": "", "was": ""}],',
         '   "speech": "読み上げ", "caption": "字幕", "keys": ["要点"],',
         '   "visuals": [{"act": "動き", "a": {"icon": "物", "label": "札"}, "b": null}],',
         '   "point": {"speech": "読み上げ", "caption": "字幕"},',
@@ -212,6 +223,18 @@ def read_reply(raw: str) -> dict:
                                  "skip": re.findall(r'"([^"]+)"', skip[1]) if skip else []}))
 
 
+def read_products(raw: Any, source: str) -> list[dict]:
+    """すすめている商品の一覧。元の文に無い名前と値段は使わない。2つ未満なら空。純粋関数。"""
+    out: list[dict] = []
+    for row in _rows(raw):
+        name = " ".join(str(row.get("name") or "").split())[:30] if isinstance(row, dict) else ""
+        if not name or script_check.covered(name, source) < 0.7 or name in [g["name"] for g in out]:
+            continue
+        price, was = script_check.price_near(name, row.get("price"), row.get("was"), source)
+        out.append({"name": name, "price": price, "was": was})
+    return out[:5] if len(out) >= 2 else []
+
+
 def _speak(item: dict, cand: Candidate) -> dict:
     """読み上げと字幕の言い方のうち、機械で直せるものを直す。純粋関数。"""
     fixed = {k: script_check.zunda(script_check.drop_day_word(str(item.get(k) or "")))
@@ -274,7 +297,21 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
                             "結論を本文から言う")
         cost = script_check.prices(_source(cand)) if chapter_of(cand) in PRICED else []
         number = grounded_number(part["number"], [cand])
-        if cost and not (script_check.same_price(part["speech"], _source(cand))
+        source = _source(cand)
+        free = "無料" in part["number"] and "無料" in source
+        if free:
+            number = "無料"
+        now, was = script_check.price_pair(number, item.get("was"), source) if chapter_of(cand) in PRICED else ("", "")
+        goods = read_products(item.get("products"), source) if chapter_of(cand) == "life" else []
+        if chapter_of(cand) in PRICED and not was and not goods and script_check.looks_discounted(source):
+            problems.append(f"{sid}: 本文に値段が2つ以上ある。元の値段と今の値段なら、was と number に入れて"
+                            f"speech で両方言う（別の商品や別の型の値段{OPTIONAL}）")
+        elif was and not script_check.same_price(part["speech"], was):
+            problems.append(f"{sid}: 元の値段（{was}）も speech で言う")
+        elif item.get("was") and not was and chapter_of(cand) in PRICED \
+                and script_check.same_price(part["speech"], str(item["was"])):
+            problems.append(f"{sid}: {item['was']} は元の値段と確かめられない。元の値段としては言わず、was も空にする")
+        if cost and not (free and "無料" in part["speech"]) and not (script_check.same_price(part["speech"], _source(cand))
                          and script_check.same_price(number, _source(cand))):
             problems.append(f"{sid}: 本文にある価格（{cost[0]}）を speech で言い、number にも入れる")
         elif not cost and chapter_of(cand) in MAYBE_PRICED and not script_check.prices(part["speech"]):
@@ -303,9 +340,10 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
                                             "caption", "keys", "visuals")},
                     "kind": "item", "story_id": sid, "size": size, "score": score,
                     "mine": item.get("mine") is True, "image": cand.image_url,
-                    "number": number,
+                    "number": number, "was": was, "products": goods,
                     "point": _point(item.get("point"), cand),
-                    "entry": _entry({**item, "story_id": sid, "score": score}, part["caption"])})
+                    "entry": {**_entry({**item, "story_id": sid, "score": score}, part["caption"]),
+                              "price": now, "was": was, "products": goods}})
     skipped = {str(x) for x in _rows(data.get("skip"))}
     missing = [c.story_id for c in cands if c.story_id not in used and c.story_id not in skipped]
     problems.extend(f"{sid}: items に無い。書き足す" for sid in missing)

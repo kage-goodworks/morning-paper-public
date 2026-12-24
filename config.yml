@@ -104,7 +104,7 @@ auto_retry:
 
 limits:
   per_category: 12
-  per_category_by: { world: 24, hobby: 20, music: 8, gadget: 16 }   # 分野ごとの例外
+  per_category_by: { world: 24, hobby: 20, music: 8, gadget: 20 }   # 分野ごとの例外
   carryover_days: 7
   listed_days: 90            # 一覧に出した話題をstate.jsonに残す日数。Slackの履歴が90日
   articles_per_request: 5
@@ -137,13 +137,13 @@ pick:
     min_score: 60
     per_source: 5
     fallback_per_source: 1
-    guide: "追う歌手本人のライブ・チケット・新曲は 85 以上。名前が1回出るだけの番組や共演者の話は 40 以下。"
+    guide: "追う歌手本人のライブ・チケット・新曲は 85 以上。名前が1回出るだけの番組や共演者の話は 40 以下。追う歌手でないなら、アニソンとゲーム音楽の曲の話だけを高くし、声優のライブ、アイドル（アニメの中のアイドルも含む）、ほかの歌手のライブは 30 以下。"
   gadget:
-    keep: 16
+    keep: 20
     min_score: 50
     per_source: 4
     fallback_per_source: 3
-    guide: "AI・OS・ソフトの大きな発表は、ガジェットでなくても 60 以上にする。PC 部品・モニター・椅子・キーボードの大きな値下げは 60〜80。それ以外の値下げと、買い物の紹介だけの記事は 30 以下。"
+    guide: "AI・OS・ソフトの大きな発表は、ガジェットでなくても 60 以上にする。YouTube 動画の商品レビュー・おすすめ・買ってよかった物は 70 以上（商品と関係ない日常の動画は 20 以下）。PC 部品・モニター・椅子・キーボード・充電器・イヤホンなど、本人が使いそうな物の値下げは 60〜80。食品・衣類・本人が使わない物の値下げは 30 以下。ソフトの小さな更新は 40 以下。"
 
 retry:
   attempts: 3
@@ -294,6 +294,7 @@ sources:
   # 同じ記事は先に並ぶ方が残るので、専門のフィードの分野を優先するために最後に置く
   - { id: s_aigame,       type: search, query: "AI ゲーム 個人開発", category: hobby, max_items: 8 }
   - { id: s_aivideo,      type: search, query: "生成AI 映像作品 YouTube", category: hobby, max_items: 8 }
+  - { id: s_deal,         type: search, query: "Amazonタイムセール 充電器 イヤホン モニター", category: gadget, max_items: 12 }
   - { id: s_indie,        type: search, query: "インディーゲーム Steam 話題", category: hobby, max_items: 8 }
   - { id: s_anime,        type: search, query: "アニメ 注目 放送開始", category: hobby, max_items: 8 }
 

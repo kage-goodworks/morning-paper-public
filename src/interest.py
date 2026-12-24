@@ -46,6 +46,12 @@ def is_blocked(title: str, words: list[str]) -> bool:
     return any(w.lower() in (title or "").lower() for w in words)
 
 
+def _shown(item: Any) -> str:
+    """AI に見せる題名。動画は、記事と見分けられるようにする。"""
+    url = getattr(item, "url", "") or getattr(item, "latest_url", "")
+    return f"{item.title}（YouTube 動画）" if "youtube.com/" in url else item.title
+
+
 def build_prompt(titles: list[str], profile: str, *, label: str = "趣味", guide: str = "") -> str:
     """題名に点を付けさせる指示文。純粋関数。"""
     return "\n".join([
@@ -156,7 +162,7 @@ def select(run: Run, articles: list[Article], carryover: list[Story], *, profile
         elif profile.strip():
             scores = run.guarded(
                 lambda items=items, rule=rule: ask(
-                    run.clients.llms["gemini"], [i.title for i in items], profile,
+                    run.clients.llms["gemini"], [_shown(i) for i in items], profile,
                     label=labels.get(category, category), guide=str(rule.get("guide") or "")),
                 target="Gemini（好みでの選別）",
                 impact=f"「{labels.get(category, category)}」の話題を、好みではなく新しい順で選びます",

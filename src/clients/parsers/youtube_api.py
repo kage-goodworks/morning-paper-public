@@ -32,6 +32,13 @@ def uploads_playlist_id(channel_id: str) -> str:
     return ""
 
 
+def describe(channel: str, description: str) -> str:
+    """チャンネル名と説明欄。紹介した商品の名前は、説明欄がいちばん正確。純粋関数。"""
+    lines = [" ".join(re.sub(r"https?://\S+", "", line).split()) for line in description.splitlines()]
+    text = "\n".join(line for line in lines if line)[:2500]
+    return f"チャンネル: {channel.strip()}\n{text}".strip() if channel.strip() or text else ""
+
+
 def _to_jst(value: str) -> str:
     text = (value or "").strip()
     if not text:
@@ -65,5 +72,6 @@ def parse_playlist_items(payload: Any, *, source_id: str, default_category: str,
             title=title, source=source_id, category=default_category,
             published_at=_to_jst(snippet.get("publishedAt") or ""),
             origin=origin, image_url=image if image.startswith("https://") else "",
+            summary=describe(str(snippet.get("channelTitle") or ""), str(snippet.get("description") or "")),
         ))
     return out

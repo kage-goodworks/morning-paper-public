@@ -22,7 +22,7 @@ from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree as ET
 
 from ...models import Article
-from . import article_html
+from . import article_html, youtube_api
 
 _NS = {
     "content": "http://purl.org/rss/1.0/modules/content/",
@@ -245,7 +245,10 @@ def parse(xml_bytes: bytes, source_id: str, default_category: str,
             origin="search" if kind == "search" else origin, body_md=body, extracted_by=extracted_by,
             image_url=image_url if kind == "gallery" else "",
             kind="article" if kind == "search" else kind,
-            summary=_gallery_text(_text(item, "description")) if kind == "search" else "",
+            summary=(_gallery_text(_text(item, "description")) if kind == "search"
+                     else youtube_api.describe(_text(item, "atom:author/atom:name"),
+                                               _text(item, "media:group/media:description"))
+                     if _text(item, "yt:videoId") else ""),
         ))
     return articles
 

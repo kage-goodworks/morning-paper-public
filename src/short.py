@@ -279,6 +279,9 @@ def _say(part: Any) -> dict:
         part[name] = str(part.get(name) or "").strip()[:limit]
     part["visuals"] = visuals_mod.clean(part.get("visuals"), split_sentences(part["caption"]),
                                         hint=part["headline"])
+    part["was"] = str(part.get("was") or "").strip()[:14]
+    part["products"] = [{k: str(g.get(k) or "").strip()[:30] for k in ("name", "price", "was")}
+                        for g in _rows(part.get("products")) if isinstance(g, dict) and g.get("name")][:5]
     return part
 
 
@@ -613,6 +616,24 @@ def _pop_line(cls: str, text: str, k: float, *, width: float, largest: int, smal
     return f'<div class="{cls} pop" style="--k:{k:.2f}s;font-size:{size}px">{_esc(text)}</div>'
 
 
+def price_words(price: str, was: str) -> str:
+    """「9,990円 → 7,490円」。純粋関数。"""
+    return f"{was} → {price}" if price and was else price
+
+
+def goods_html(goods: list[dict], start: float) -> str:
+    """おすすめ商品の行。純粋関数。"""
+    rows = []
+    for i, g in enumerate(goods):
+        was = f"<s>{_esc(g['was'])}</s>" if g["was"] else ""
+        price = f"<em>{_esc(g['price'])}</em>" if g["price"] else "<small>値段は不明</small>"
+        width = 780 - text_width(g["was"]) * 30 - text_width(g["price"] or "値段は不明") * (40 if g["price"] else 28)
+        rows.append(f'<li class="pop" style="--k:{min(start, 1.2) + i * 0.18:.2f}s">'
+                    f'<b style="font-size:{fit_size(g["name"], width=max(300, width), largest=42, smallest=22)}px">'
+                    f'{_esc(g["name"])}</b><span>{was}{price}</span></li>')
+    return "".join(rows)
+
+
 def ticker_slots(titles: list[str], start: float, end: float, *,
                  min_each: float = 1.6) -> list[tuple[list[str], float, float]]:
     """「ほかにも」の見出しを、動画の間に1つずつ（多ければ重ねて）出す時刻。純粋関数。"""
@@ -699,12 +720,22 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
         elif b.kind == "item":
             # 見出し → 数字 → 補足の順に足していく（同じ画面のまま止めない）
             later = b.marks[1] if len(b.marks) > 1 else 1.2
+            goods = d.get("products") or []
+            if goods:                       # おすすめ商品のまとめ。名前と値段を一覧で見せる
+                blocks.append(f"""
+<section class="scene item" style="{style}">
+  <div class="idx pop" style="--k:0.0s">{b.index}<small>/{n_items}</small></div>
+  {'<div class="mine pop" style="--k:0.3s">きみ向け</div>' if d.get("mine") else ""}
+  <div class="card goods"><h1>{_pop_words(d["headline"].replace("/", " "), d["emphasis"], 0.04, width=800, largest=64)}</h1>
+    <ul>{goods_html(goods, later)}</ul></div>
+</section>""")
+                continue
             blocks.append(f"""
 <section class="scene item" style="{style}">
   <div class="idx pop" style="--k:0.0s">{b.index}<small>/{n_items}</small></div>
   {'<div class="mine pop" style="--k:0.3s">きみ向け</div>' if d.get("mine") else ""}
-  <div class="card">{_pop_line("num", num, 0.35, width=760, largest=150, smallest=90)}
-    <h1>{_pop_words(d["headline"], d["emphasis"], 0.04, width=800, largest=92 if num else 130)}</h1>
+  <div class="card">{_pop_line("was", d.get("was") or "", 0.3, width=700, largest=54, smallest=40)}{_pop_line("num", num, 0.35, width=760, largest=112 if d.get("was") else 150, smallest=90)}
+    <h1>{_pop_words(d["headline"], d["emphasis"], 0.04, width=800, largest=74 if d.get("was") else 92 if num else 130)}</h1>
     {_pop_line("note", d.get("note") or "", later, width=780, largest=50, smallest=32)}</div>
 </section>""")
         else:
@@ -1021,7 +1052,10 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800,
             at = times[1].get(e["story_id"])
             rows.append("• " + (f"`{_clock(at)}` " if at is not None else "")
                         + _link(cand.title if cand else e["caption"], cand)
-                        + (listen_link(cand.title) if cand and cand.code == "music" else ""))
+                        + (listen_link(cand.title) if cand and cand.code == "music" else "")
+                        + (f"（{safety.slack_escape(price_words(e['price'], e.get('was') or ''))}）" if e.get("price") else ""))
+            rows += [f"　- {safety.slack_escape(g['name'])}　{safety.slack_escape(price_words(g['price'], g['was']) or '値段は不明')}"
+                     for g in e.get("products") or []]
         if short["more"]:
             rows.append("*動画では見出しだけのもの*")
             rows += ["• " + _link(m["title"], by_id.get(m["story_id"])) for m in short["more"]]

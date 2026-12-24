@@ -19,7 +19,7 @@ channels:
   - { id: yt_hiraoka,   url: "https://www.youtube.com/feeds/videos.xml?channel_id=UC7P3bmkbTdAXaJYzhuF2obA", category: gadget }   # 平岡雄太（デザイン寄りのガジェット・デスク周り）
   - { id: yt_thomas,    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCzmxo1Zj4KkM32FlObFWdeA", category: gadget }   # トーマスガジェマガ（実用寄りのレビュー）
   - { id: yt_saityo,    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCu8Jtlcv4Q2P4VeGwwiPnTg", category: gadget }   # さいちょう（案件なし。週1・金曜17時）
-  - { id: yt_monograph, url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCyHnsPzo_FB2O08mzfs9SrQ", category: gadget }
+  # yt_monograph は、同じ名前の海外の会社のチャンネルだったので外した（2026-12-24）
   - { id: yt_gizmodo,   url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCZm3dECbQU33IWG5MQ-NAdw", category: gadget }
   # 2026-09-18 追加（本人の指名）
   - { id: yt_ai_geboku,   url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCNBWx9JET3iRoCXliY2G4rQ", category: ai }       # AI様の下僕（AIを使った制作・新技術）
@@ -28,4 +28,7 @@ channels:
   - { id: yt_techworld,   url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCISDrqLMNq3w9AZ4otdoRuA", category: career }   # TECH WORLD（エンジニア視点・業界の話）
   - { id: yt_saityo2,     url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCVUOqvMUHCs-WK6aqe62eJw", category: gadget }   # さいちょう2nd
   - { id: yt_webmania,    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCvpDuJLRV07mTu6gh9CGq0w", category: devtools } # ウェブマニア（Web・ブラウザ）
+  # 2026-12-24 追加（本人の要望: YouTube でおすすめされている商品を知りたい。どちらもほぼ毎日更新）
+  - { id: yt_toda,        url: "https://www.youtube.com/feeds/videos.xml?channel_id=UC-IdN5EFZvzzZGqgul8eXKQ", category: gadget }   # 戸田覚（辛口の採点）
+  - { id: yt_watanabe,    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UC8UXXTaoP6Xf-zGRLf0R46w", category: gadget }   # ワタナベカズマサ（新製品）
   # ネコテッケン・ウシャスライム: チャンネルの URL が分かり次第追加

@@ -153,6 +153,16 @@ em { font-style: normal; color: #FFE135; }
 .card .note { margin-top: 12px; color: #FFFFFF; background: #1B1838; border-radius: 18px;
               padding: 8px 26px 12px; line-height: 1.2; white-space: nowrap; }
 
+/* 元の値段（消し線）と、おすすめ商品の一覧 */
+.card .was { color: #6B6880; text-decoration: line-through; text-decoration-thickness: 6px; line-height: 1.1; }
+.goods ul { list-style: none; width: 100%; padding: 10px 34px 0; display: flex; flex-direction: column; gap: 10px; }
+.goods li { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; color: #1B1838;
+            border-bottom: 4px dashed #D5D2E4; padding-bottom: 8px; line-height: 1.25; white-space: nowrap; text-align: left; }
+.goods li span { flex: none; display: flex; align-items: baseline; gap: 14px; }
+.goods li s { color: #6B6880; font-size: 30px; }
+.goods li em { color: #E8202E; font-size: 40px; }
+.goods li small { color: #6B6880; font-size: 28px; }
+
 /* --- 字幕（上に要点の大きな1語、下に小さな字幕）・クレジット ------------- */
 
 .key { position: absolute; left: 0; right: 0; top: -142px; height: 130px;

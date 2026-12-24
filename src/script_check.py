@@ -83,17 +83,12 @@ def wrong_numbers(text: str, source: str) -> list[str]:
 _SALE = re.compile(r"セール(?!ス)|お買い得|特価|クーポン|[%％]\s*(?:オフ|OFF|還元)|円引き|半額")
 
 
-#: 安売りでも知らせる物（本人の要望、2026-12-23）
-_WANTED_SALE = re.compile(r"CPU|Ryzen|Core Ultra|GPU|GeForce|RTX|Radeon|グラフィックボード|グラボ|メモリ|DDR[45]|SSD"
-                          r"|モニタ|ディスプレイ|チェア|椅子|キーボード", re.I)
-
-
 def is_sale(titles: str, code: str = "") -> bool:
     """題名が安売りの話題か。読み上げには選ばず「ほかにも」だけに出す。純粋関数。
 
     本文は見ない（記事の途中に広告の語が混じる）。偽クーポンの詐欺などの注意喚起は安売りではない。
     """
-    if code in ("gadget", "keyboard") and _WANTED_SALE.search(titles or ""):
+    if code in ("gadget", "keyboard"):      # 欲しそうな物の値下げは知らせる（本人の要望。題名の選別は src/interest.py）
         return False
     return bool(_SALE.search(titles or "")) and not re.search(r"詐欺|偽|注意", titles) \
         and not _SECURITY.search(titles)
@@ -280,12 +275,86 @@ def price_spans(text: str) -> list[tuple[int, int]]:
 
 def same_price(text: str, source: str) -> bool:
     """`text` に、`source` にあるのと同じ金額があるか（「4,580円」と「4580円」は同じ）。純粋関数。"""
-    def norm(p: str) -> tuple[bool, float]:     # 「12万8000円」と「128,000円」も同じ
-        p, total = p.replace(",", ""), 0.0
-        for number, unit in re.findall(r"(\d+(?:\.\d+)?)\s?([億万千]?)", p):
-            total += float(number) * {"億": 1e8, "万": 1e4, "千": 1e3}.get(unit, 1)
-        return "円" in p, round(total, 4)
-    return bool({norm(p) for p in prices(text)} & {norm(p) for p in prices(source)})
+    return bool({price_value(p) for p in prices(text)} & {price_value(p) for p in prices(source)})
+
+
+def price_value(price: str) -> tuple[bool, float]:
+    """(円かどうか, 金額)。「12万8000円」と「128,000円」は同じになる。純粋関数。"""
+    price, total = price.replace(",", ""), 0.0
+    for number, unit in re.findall(r"(\d+(?:\.\d+)?)\s?([億万千]?)", price):
+        total += float(number) * {"億": 1e8, "万": 1e4, "千": 1e3}.get(unit, 1)
+    return "円" in price, round(total, 4)
+
+
+#: 値段の前にあれば、それは元の値段（「通常価格は税込9,990円」「down from $50」）
+_WAS_BEFORE = re.compile(r"(?:通常(?:価格|販売価格)?|定価|元の(?:値段|価格)|希望小売価格|参考価格|過去価格|従来価格|値引き前)"
+                         r"[^。、\d円]{0,10}$|(?:down from|usually|regularly|normally|originally|list price(?: of)?)\s*$", re.I)
+#: 値段の後ろにあり、そのすぐ先に今の値段が来れば、元の値段（「9,990円のところ、25％オフの7,490円」）
+_WAS_AFTER = re.compile(r"^\s*(?:[（(][^）)]{0,12}[）)])?\s*(?:のところ|から|が|→|⇒|➡|より)")
+#: 値段の後ろにあれば、値段ではなく値引きの額（「2,000円オフ」）
+_CUT_AMOUNT = re.compile(r"^\s*(?:分)?\s*(?:オフ|off\b|引き|割引|安く|お得|還元|クーポン|ポイント)", re.I)
+_GOODS = re.compile(r"商品[:：]")
+
+
+def _spots(price: str, text: str) -> list[tuple[int, int]]:
+    """その金額が、値引きの額ではなく値段として書かれている位置。"""
+    value = price_value(price)
+    return [(m.start(), m.end()) for m in _PRICE.finditer(text)
+            if price_value(m.group()) == value and not _CUT_AMOUNT.match(text[m.end():])]
+
+
+def goods_rows(source: str) -> list[list[str]]:
+    """動画の要約の「商品: 名前 ／ 今の値段 ／ 元の値段 ／ 理由」の行。純粋関数。"""
+    return [[c.strip() for c in part.split("／")] for part in _GOODS.split(source)[1:] if part.count("／") >= 2]
+
+
+def price_pair(now: str, was: str, source: str) -> tuple[str, str]:
+    """(今の値段, 元の値段)。確かめられない値段は空にする。純粋関数。
+
+    金額が元の文にあるだけでは足りない（別の商品の値段を「元の値段」と言ってしまう）。元の値段は、
+    「通常」などの語が付くか、すぐ後ろに今の値段が続くか、同じ商品の行にあるときだけ使う。
+    """
+    now, was = str(now or ""), str(was or "")
+    if "無料" in now:
+        now = "無料" if "無料" in source else ""
+    else:
+        now = next((p for p in prices(now)[:1] if _spots(p, source)), "")
+    was = next(iter(prices(was)), "")
+    if not (now and was):
+        return now, ""
+    a, b = price_value(now), price_value(was)
+    if now != "無料" and (a[0] != b[0] or b[1] <= a[1]):
+        return now, ""
+    if any(same_price(row[1], now) and same_price(row[2], was) for row in goods_rows(source)):
+        return now, was
+    for start, end in _spots(was, source):
+        near = source[end:end + 60]
+        if _WAS_BEFORE.search(source[max(0, start - 24):start]) \
+                or _WAS_AFTER.match(near) and ("無料" in near if now == "無料" else bool(_spots(now, near))):
+            return now, was
+    return now, ""
+
+
+def price_near(name: str, now: str, was: str, source: str) -> tuple[str, str]:
+    """1つの商品の (今の値段, 元の値段)。その商品のところに書いてある値段だけ。純粋関数。"""
+    rows = goods_rows(source)
+    if rows:
+        row = max(rows, key=lambda r: covered(name, r[0]))
+        if covered(name, row[0]) < 0.7:
+            return "", ""
+        return price_pair(now, was, "商品: " + " ／ ".join(row[:3])) if same_price(row[1], str(now or "")) else ("", "")
+    for found in re.finditer(re.escape(name), source, re.I):
+        pair = price_pair(now, was, re.split(r"[。\n]", source[found.end():], maxsplit=1)[0][:120])
+        if pair[0]:
+            return pair
+    pair = price_pair(now, was, source)     # 離れた所に書いてあっても、値引き前と後の組で確かめられれば使う
+    return pair if pair[1] else ("", "")
+
+
+def looks_discounted(source: str) -> bool:
+    """元の値段が書いてあるか（書き方から分かるときだけ）。純粋関数。"""
+    return len({price_value(p) for p in prices(source)}) >= 2 and any(
+        _WAS_BEFORE.search(source[max(0, m.start() - 24):m.start()]) for m in _PRICE.finditer(source))
 
 
 def only_news(sentences: list[str]) -> bool:
