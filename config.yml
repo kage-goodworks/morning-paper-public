@@ -137,7 +137,7 @@ pick:
     min_score: 60
     per_source: 5
     fallback_per_source: 1
-    guide: "追う歌手本人のライブ・チケット・新曲は 85 以上。名前が1回出るだけの番組や共演者の話は 40 以下。追う歌手でないなら、アニソンとゲーム音楽の曲の話だけを高くし、声優のライブ、アイドル（アニメの中のアイドルも含む）、ほかの歌手のライブは 30 以下。"
+    guide: "追う歌手本人のライブ・チケット・新曲は 85 以上。名前が1回出るだけの番組や共演者の話は 40 以下。追う歌手でないなら、アニソンとゲーム音楽の曲の話だけを高くし、声優のライブ、アイドル（アニメの中のアイドルも含む）、ほかの歌手のライブは 30 以下。セットリストや歌詞のまとめページは、追う歌手のものでも 20 以下。"
   gadget:
     keep: 20
     min_score: 50
@@ -215,7 +215,6 @@ sources:
   # --- 音楽（2026-12-23 追加） --------------------------------------------------------
   # 追う歌手の名前は公開しない。profile.md の「追う歌手:」の行から1人ずつ検索する
   - { id: artists,        type: search, engine: google, from_profile: true, category: music, max_items: 50 }
-  - { id: natalie_music,  type: rss, url: "https://natalie.mu/music/sitemap/google_news", category: music, fulltext: false, max_items: 90 }
   - { id: lisani,         type: rss, url: "https://www.lisani.jp/feed/", category: music, fulltext: false, max_items: 10 }
 
   # --- 大型セールの予告（2026-12-23 追加。話題にはせず、日程だけ読み取る。src/sale.py） ----

@@ -749,9 +749,9 @@ def build_html(short: dict, beats: list[Beat], cues: list[Cue], *, date_label: s
         f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s"><b>ほかにも</b><div>'
         + "".join(f'<p style="font-size:{fit_size(t, width=730, largest=38, smallest=22)}px">{_esc(t)}</p>'
                   for t in group) + "</div></div>"
-        for group, a, z in ticker_slots([m["title"] for m in short["more"]
-                                         if not m["title"].startswith("http")], 0.0, total))
-    if not short["more"]:
+        for group, a, z in ticker_slots([m["title"] for m in short["more"] if not m.get("same")
+                                         and not m["title"].startswith("http")], 0.0, total))
+    if not tickers:
         tickers = "".join(
             f'<div class="tick" style="--s:{a:.3f}s;--d:{z - a:.3f}s"><b>このあと</b><div>'
             f'<p style="font-size:{fit_size(t, width=730, largest=38, smallest=22)}px">{_esc(t)}</p></div></div>'
@@ -1056,9 +1056,10 @@ def list_messages(script: dict, cands: list[Candidate], *, limit: int = 2800,
                         + (f"（{safety.slack_escape(price_words(e['price'], e.get('was') or ''))}）" if e.get("price") else ""))
             rows += [f"　- {safety.slack_escape(g['name'])}　{safety.slack_escape(price_words(g['price'], g['was']) or '値段は不明')}"
                      for g in e.get("products") or []]
-        if short["more"]:
-            rows.append("*動画では見出しだけのもの*")
-            rows += ["• " + _link(m["title"], by_id.get(m["story_id"])) for m in short["more"]]
+        for label, same in (("動画では見出しだけのもの", False), ("同じ話題の別の記事", True)):
+            links = ["• " + _link(m["title"], by_id.get(m["story_id"])) for m in short["more"]
+                     if bool(m.get("same")) == same]
+            rows += [f"*{label}*", *links] if links else []
         chunks = [""]
         for row in rows:
             if chunks[-1] and len(chunks[-1]) + len(row) + 1 > limit:

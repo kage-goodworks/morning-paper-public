@@ -38,7 +38,7 @@ CHAPTERS = [
 #: 章ごとに足す指示（本人の要望、2026-12-23）
 CHAPTER_RULES = {
     "ガジェット": "【この章】商品は、メーカー名と商品名を speech で必ず言う。何が便利になるか、だれに向くか、いくらかを言う。値下げの記事は skip にせず、"
-                  "元の値段・今の値段・いつまでかを言う。本文に「チャンネル:」がある話題は YouTube の動画。"
+                  "元の値段・今の値段・いつまでかを言う。割引率（30％オフなど）が本文にあれば必ず言う。本文に無ければ、セールとは言わない。本文に「チャンネル:」がある話題は YouTube の動画。"
                   "だれのおすすめかを最初に言い、すすめる理由を言う（弱い点は、本文にあるときだけ）。メーカーの提供品なら、そう言う。"
                   "商品が2つ以上なら size は big にし、speech では一番の推しと値段を言って、残りは products に任せる。",
     "音楽": "【この章】ライブなら日程・会場、チケットなら受付や発売の日を、本文にあれば必ず言う。"
@@ -64,6 +64,8 @@ PRICED = ("life", "hobby")
 MAYBE_PRICED = ("ai", "dev", "industry")
 #: 同じ出来事かもしれない組として、AI に確かめさせる似かたの下限と数
 ALIKE, MAX_ALIKE = 0.14, 20
+#: 題名だけで話しても中身の無い、音楽のまとめページ
+_INDEX_PAGE = re.compile(r"^(?!.*(?:発売|決定|受付|配信|開催)).*(?:セットリスト|セトリ|歌詞|まとめ(?![たてる]))")
 #: 同時に頼む数
 PARALLEL = 3
 #: 本文が無くても話す音楽の話題の、題名の長さの下限
@@ -80,7 +82,12 @@ def chapter_of(cand: Candidate) -> str:
         # 窓の杜はソフトの記事。ガジェットの章を商品の話に空ける
         kind = script_check.topic_kind(_titles(cand))
         return kind if kind in ("ai", "security") else "dev"
+    if cand.code == "hobby" and script_check.is_thing(cand.title):
+        return "life"                       # ゲームの情報元に載った周辺機器（値下げも知らせる）
     kind = script_check.topic_kind(_titles(cand), cand.code, cand.category)
+    if kind == "life" and cand.code == "gadget" and not any("youtube.com/" in u for u in cand.urls) \
+            and script_check.is_ai_software(_titles(cand), cand.excerpt):
+        return "ai"
     return kind if kind in dict(CHAPTERS) else "industry"
 
 
@@ -106,8 +113,9 @@ def build_prompt(genre: str, cands: list[Candidate], *, date_str: str, profile: 
         "",
         "【目的】ニュースをじっくり読むのが苦手な人が、今日の動きをひととおり知れるようにする。"
         "テンポよく、でも事実は正確に。",
-        "【全部書く】一覧の話題は1件も落とさず items に入れる。例外は2つだけで、skip に story_id を入れる: "
-        "①宣伝・セール・資料配布だけの記事 ②同じ出来事の2件目以降（詳しい方を items に残す）。",
+        "【全部書く】一覧の話題は1件も落とさず items に入れる。例外は3つだけで、skip に story_id を入れる: "
+        "①宣伝・セール・資料配布だけの記事 ②同じ出来事の2件目以降（詳しい方を items に残す）"
+        " ③読者の意見や体験談を募るだけの記事。",
         "【size】話題の大きさ。big=影響を受ける人が多い・生活や仕事が変わる・見る人に深く関わる（1〜3件）、"
         "normal=ふつう、small=小さな更新や、知らなくても困らないもの。",
         "【score】0〜100。見る人にとっての大事さ。",
@@ -232,7 +240,8 @@ def read_products(raw: Any, source: str) -> list[dict]:
             continue
         price, was = script_check.price_near(name, row.get("price"), row.get("was"), source)
         out.append({"name": name, "price": price, "was": was})
-    return out[:5] if len(out) >= 2 else []
+    # 工作の部品のように、値段が1つも分からない2件だけの一覧は出さない
+    return out[:5] if len(out) >= 3 or len(out) == 2 and any(g["price"] for g in out) else []
 
 
 def _speak(item: dict, cand: Candidate) -> dict:
@@ -264,7 +273,7 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
         if sid not in by_id or sid in used:
             continue
         cand = by_id[sid]
-        if script_check.is_sale(_titles(cand), cand.code):
+        if script_check.is_sale(_titles(cand), "gadget" if cand.code == "hobby" and chapter_of(cand) == "life" else cand.code):
             used.add(sid)
             continue
         item = _speak(item, cand)
@@ -297,7 +306,15 @@ def parse_items(raw: str, cands: list[Candidate], problems: list[str] | None = N
                             "結論を本文から言う")
         cost = script_check.prices(_source(cand)) if chapter_of(cand) in PRICED else []
         number = grounded_number(part["number"], [cand])
+        if re.fullmatch(r"(?:19|20)\d\d年", number):       # 年だけを大きく出しても意味が伝わらない
+            number = ""
         source = _source(cand)
+        if chapter_of(cand) == "life":
+            rate = script_check.missed_discount(part["speech"], source)
+            if rate:
+                problems.append(f"{sid}: 本文に{rate}オフとある。この商品の値引きなら speech で言う（別の商品の話{OPTIONAL}）")
+            if script_check.false_sale(part["speech"], source):
+                problems.append(f"{sid}: 値引きの話が本文に見当たらない。無ければ、セールや値下げとは言わない（値引きの話が本文にある{OPTIONAL}）")
         free = "無料" in part["number"] and "無料" in source
         if free:
             number = "無料"
@@ -451,25 +468,35 @@ def _same_reply(raw: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def same_events(llm, items: list[dict]) -> list[list[str]]:
+def same_events(llm, items: list[dict], rest: list[Candidate] = (),
+                links: dict[str, set[str]] | None = None) -> list[list[str]]:
     """別々の章やまとまりに分かれた、同じ出来事の話題の組（story_id）。
 
     台本はまとまりごとに書かせるので、同じ発表が2回出ることを、書いた AI は知らない。
+    `rest` は台本に入らなかった話題（題名だけを見せる）。組には入れず、`links` に
+    {story_id: 同じ出来事の、台本のある話題} を書き足す（題名だけの話題が間に入って、話す話題どうしがつながらないように）。
     """
     known = {p["story_id"] for p in items}
+    titled = {c.story_id for c in rest}
     alike = likely_same(items)
     prompt = "\n".join([
         "次はニュース動画で話す話題の一覧です。同じ出来事・同じ発表を伝えている話題の組を見つけてください。",
         "1つの事件や災害の続報（新しい目撃者・捜査・会見・報告の内容など）も、同じ組にする。",
+        "同じ政策や同じ議題の、決まったことのニュースと解説・論点の記事も、同じ組にする（例: 医療費の負担見直しの見送りと、その解説）。",
         "同じ会社や同じ分野というだけの、別の出来事は組にしない。迷ったら組にしない。",
         '次の JSON だけを返す: {"same": [["story_id", "story_id"]]}（無ければ空の配列）', "",
         *(f"{p['story_id']} {p['headline'].replace('/', ' ')}: {p['caption']}" for p in items),
+        *(f"{c.story_id} （題名だけ） {' '.join(c.title.split())}" for c in rest),
         *(["", "次の組は言葉が似ています。1組ずつ、同じ出来事かどうかを必ず確かめてください（似ているだけの別の話も混ざっています）。",
            *(f"{a} と {b}" for a, b in alike)] if alike else [])])
     groups: list[list[str]] = []
     for row in _rows(_same_reply(llm.complete(prompt, "short")).get("same")):
         ids = list(dict.fromkeys(x for x in _rows(row)
                                  if isinstance(x, str) and x in known))
+        if links is not None and len(ids) <= 5:
+            for x in _rows(row):
+                if isinstance(x, str) and x in titled:
+                    links.setdefault(x, set()).update(ids)
         for other in [g for g in groups if set(g) & set(ids)]:      # [A,B] と [B,C] は1組にする
             groups.remove(other)
             ids = list(dict.fromkeys(other + ids))
@@ -493,10 +520,11 @@ def _date_words(date_str: str) -> str:
 
 
 def assemble(items: list[tuple[str, dict]], cands: list[Candidate], *, date_str: str,
-             limit_seconds: float) -> dict:
+             limit_seconds: float, same: dict[str, set[str]] | None = None) -> dict:
     """書けた話題を章に組み、{"shorts": [章]} にする。話題が1つも無ければ ValueError。純粋関数。
 
     読まない話題（セール・重複・書けなかったもの・長さからあふれたもの）は、その章の「ほかにも」へ入れる。
+    `same` は {story_id: 同じ出来事の話題}。相手を実際に話すなら、動画には出さず、スレッドにだけ載せる。
     """
     told = {p["story_id"] for p in trim([p for _, p in items], limit_seconds)}
     if not told:
@@ -506,7 +534,8 @@ def assemble(items: list[tuple[str, dict]], cands: list[Candidate], *, date_str:
     for _, name in CHAPTERS:
         parts = sorted((p for g, p in items if g == name and p["story_id"] in told),
                        key=lambda p: -p["score"])
-        more = [{"story_id": c.story_id, "title": c.title} for c in cands
+        more = [{"story_id": c.story_id, "title": c.title,
+                 "same": bool(told & (same or {}).get(c.story_id, set()))} for c in cands
                 if names[chapter_of(c)] == name and c.story_id not in told]
         if parts:
             chapters.append({"kind": "genre", "genre": name, "parts": parts, "more": more,
@@ -559,6 +588,7 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
     # 追う歌手の話題は、検索が題名しか返さない。題名に中身があるので、その範囲で話す
     batches = plan([c for c in cands if script_check.has_own_body(_titles(c), c.excerpt)
                     or c.code == "music" and not c.excerpt.strip()
+                    and not _INDEX_PAGE.search(c.title)
                     and max(map(len, [c.title, *c.article_titles])) >= TITLE_ONLY])
     if not batches:
         raise NonRetryable("本文のある話題が無い")
@@ -596,11 +626,19 @@ def write_script(llm, cands: list[Candidate], *, date_str: str, profile: str = "
         raise NonRetryable(f"台本を書けなかった（{type(cause).__name__ if cause else '話題が無い'}）")
     items = [(genre, p) for (genre, _), r in zip(batches, results) for p in r["items"]]
     problems = [p for r in results for p in r["problems"]]
+    same: dict[str, set[str]] = {}
     if len(items) > 1 and (until is None or time.monotonic() < until):
         try:
-            items = drop_repeats(items, same_events(llm, [p for _, p in items]))
+            told = {p["story_id"] for _, p in items}
+            groups = same_events(llm, [p for _, p in items], [c for c in cands if c.story_id not in told], same)
+            items = drop_repeats(items, groups)
+            for ids in groups:
+                for i in ids:
+                    same.setdefault(i, set()).update(ids)
+            for i, others in same.items():      # 題名だけの話題の相手が、重複で落ちた話題のこともある
+                others.update(*(ids for ids in groups if others & set(ids)))
         except Exception as exc:  # noqa: BLE001 - 重複が残るだけなので、動画は作る
             problems.append(f"同じ出来事の話題をまとめられなかった（{type(exc).__name__}）")
-    script = assemble(items, cands, date_str=date_str, limit_seconds=limit_minutes * 60)
+    script = assemble(items, cands, date_str=date_str, limit_seconds=limit_minutes * 60, same=same)
     return {**script, "problems": problems,
             "model": "・".join(sorted({r["model"] for r in results if r["model"]}))}

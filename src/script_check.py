@@ -83,6 +83,42 @@ def wrong_numbers(text: str, source: str) -> list[str]:
 _SALE = re.compile(r"セール(?!ス)|お買い得|特価|クーポン|[%％]\s*(?:オフ|OFF|還元)|円引き|半額")
 
 
+#: 「30％オフ」の割合。「30％引き上げ」「オフライン」は値引きではない
+_OFF = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*%\s*(?:オフ(?![ァ-ヶー])|off(?![a-z])|引き(?![上下続])|割引|値下げ)", re.I)
+_CHEAPER = re.compile(r"セール(?!ス)|値下げ|割引|値引|特価|お買い得|円引き|半額|%\s*引き(?![上下続])|クーポン|還元|安[いく]|改定"
+                      r"|オフ(?![ァ-ヶー])|(?<![a-z])(?:sale|off|save|discount|deals?|price drop)(?![a-z])", re.I)
+
+
+def _nfkc(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "")
+
+
+def discount_lines(text: str) -> str:
+    """動画の説明欄のうち、値引きを知らせる文（2つまで）。純粋関数。
+
+    「今は30％オフ」と題名と説明欄にあるのに、値段だけを読んだ（2026-12-25 のキーボード）。
+    """
+    rows = [s.strip() for s in re.split(r"[\n。！!]", text or "")]
+    return "。".join([s for s in rows if _OFF.search(_nfkc(s)) and "#" not in s and "http" not in s][:2])
+
+
+def missed_discount(speech: str, source: str) -> str:
+    """元の文にあるのに、読み上げに無い割引率（「30％」）。純粋関数。"""
+    rates = list(dict.fromkeys(_OFF.findall(_nfkc(source))))
+    said = _nfkc(speech)
+
+    def told(rate: str) -> bool:
+        point = re.escape(rate).replace(r"\.", "[.点]")
+        return bool(re.search(rf"(?<![\d.]){point}\s*(?:%|パーセント)", said)
+                    or rate.endswith("0") and f"{rate[:-1]}割" in said or rate == "50" and "半額" in said)
+    return "" if not rates or any(map(told, rates)) else f"{rates[0]}％"
+
+
+def false_sale(speech: str, source: str) -> bool:
+    """元の文に値引きの話が無いのに、セールや値下げと言っているか。純粋関数。"""
+    return bool(re.search(r"セール(?!ス)|値下げ|割引", speech or "")) and not _CHEAPER.search(_nfkc(source))
+
+
 def is_sale(titles: str, code: str = "") -> bool:
     """題名が安売りの話題か。読み上げには選ばず「ほかにも」だけに出す。純粋関数。
 
@@ -151,11 +187,16 @@ def _balanced(s: str) -> bool:
     return all(s.count(a) == s.count(b) for a, b in ("「」", "『』", "（）", "()"))
 
 
+_ENDED = re.compile(r"(?:[だたるすいうくんかねよむぶつぬぐ]。|[^。])$")
+_PARTICLE = re.compile(r"[のがを、]|は(?!じ)|に(?!も)|と(?![てにく])|も(?!っと|し|う|ち)|で(?!も|す|は|き)|から")
+
+
 def whole_sentences(text: str) -> list[str]:
     """文に分ける。かぎかっこの中や「Yahoo!ニュース」の「！」では切らない。純粋関数。"""
     out: list[str] = []
     for s in re.split(r"(?<=。)|(?<=のだ[！!])|(?<=[！？!?])(?![のがをはにでとも、。！？!?])(?<![!?](?=[A-Za-zァ-ヴー一-龥]))", text or ""):
-        if out and not _balanced(out[-1]):
+        # 「。」で終わる名前（「雨のまちへ。の新曲」）では切らない。文の終わりの形のあとは、助詞に見えても切る
+        if out and (not _balanced(out[-1]) or not _ENDED.search(out[-1]) and _PARTICLE.match(s)):
             out[-1] += s
         elif s:
             out.append(s)
@@ -211,11 +252,40 @@ def kana_names(caption: str, speech: str, titles: str) -> list[str]:
 # ---- 分野の仕分け ------------------------------------------------------------
 
 _AI = re.compile(r"(?<![A-Za-z])(?:AI|LLM|GPT)(?![A-Za-z])|ChatGPT|Claude|Gemini|OpenAI|Anthropic|生成AI|機械学習|エージェント")
-_SECURITY = re.compile(r"脆弱性|不正アクセス|漏えい|漏洩|流出|侵害|ハッカー|マルウェア|ランサム|サイバー|セキュリティ"
+_SECURITY = re.compile(r"脆弱性|不正アクセス|漏えい|漏洩|流出|侵害|ハッカー|マルウェア|ランサム|サイバー|セキュリティ(?!ー?カメラ)"
                        r"|インシデント|フィッシング|バックドア|2FA|CVE")
 _DEV = re.compile(r"開発|プログラ|クラウド|インフラ|GitHub|AWS|Kubernetes|PostgreSQL|データベース|Linux|Python|Rust")
 _LIFE = re.compile(r"ガジェット|ゲーム|スマホ|スマートフォン|モニター|マウス|キーボード|イヤホン|旅行|ギフト|充電|家電"
                    r"|暮らし|くらし|生活|趣味|買い物|セール(?!ス)")
+#: 使う物の題名。ゲームの記事の元に載った周辺機器を、ガジェットの章で話す
+_THING = re.compile(r"ディスプレイ|モニター|キーボード|(?<!ミッキー)(?<!ミニー)マウス(?!ピース|[：:])|ヘッドセット|ヘッドホン|イヤホン|ルーター|SSD|グラボ"
+                    r"|グラフィックボード|ゲーミング(?:PC|チェア|ノート)|充電器|Stream Deck|周辺機器")
+#: 物の名前があっても、ゲームや作品の話
+_WORK = re.compile(r"新作|RPG|タイピング|マウス(?:操作|対応|に対応)|フィギュア|店頭|アクション|シミュレ|Steam(?!\s?(?:Deck|Machine))|映画|アニメ")
+_SURE = re.compile(r"ゲーミング(?:PC|チェア|ノート|マウス|キーボード|モニター|ディスプレイ|ルーター|ヘッドセット|イヤホン)|Stream Deck")
+_HARD = re.compile(r"PC(?![A-Za-z])|パソコン|ノートブック|GPU|RTX|チップ|アクセラレータ|スマホ|スマートフォン|グラス|録音|レコーダー|翻訳機|カメラ"
+                   r"|デバイス|ロボット|スピーカー|家電|ウォッチ|端末|タブレット|スマートリング|イヤフォン|掃除機|テレビ|プリンター|MacBook|iPad"
+                   r"|AI搭載(?!アプリ|サービス|ソフト)")
+#: 物ではないと言える語。これが無ければ、ガジェットの章に残す
+_SOFT = re.compile(r"エージェント|アプリ|LLM|言語モデル|AIモデル|エンジニア|活用|ビジネス|サービス|生成AI|チャット|ChatGPT|Claude|Gemini|OpenAI|Anthropic")
+_FEE = re.compile(r"(?:(?:月額|年額|月々)[^。、\d$＄]{0,6}|(?<!\d)[月年]\s?)[$＄]?\s?[0-9][0-9,.]*[万千]?[0-9,]*\s*(?:円|ドル)"
+                  r"|(?:月額|年額|月々)[^。、\d$＄]{0,6}[$＄]\s?[0-9][0-9,.]*"
+                  r"|[$＄]\s?[0-9][0-9,.]*\s*(?:/|per )\s*(?:mo(?:nth)?|year|yr)", re.I)
+
+
+def is_thing(title: str) -> bool:
+    """手に取って使う物の話題か。純粋関数。"""
+    title = title or ""
+    return bool(_SURE.search(title) or _THING.search(title) and not _WORK.search(title))
+
+
+def is_ai_software(title: str, body: str) -> bool:
+    """ガジェットの情報元に載った、物ではない AI の話題か（利用料でない値段があれば商品とみなす）。純粋関数。"""
+    title = title or ""
+    return bool(_AI.search(title) and _SOFT.search(title)) and not _THING.search(title) \
+        and not _HARD.search(title) and not prices(_FEE.sub("", body or ""))
+
+
 _BY_CODE = {"ai": "ai", "lang": "dev", "devtools": "dev", "infra": "dev", "security": "security",
             "gadget": "life", "keyboard": "life"}
 

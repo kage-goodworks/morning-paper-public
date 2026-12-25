@@ -146,3 +146,151 @@ def test_free_is_a_price():
 def test_security_news_stays_in_its_chapter():
     url = "https://forest.watch.impress.co.jp/docs/news/1.html"
     assert digest.chapter_of(cand(url=url, title="Chromeに緊急の脆弱性修正")) == "security"
+
+
+# ---- 2026-12-25 に届いた動画で見つけた点 ------------------------------------------
+
+def test_discount_in_the_description_reaches_the_script():
+    text = "美しいキーボードです。動画アップ時、12月24日はセールになってて、30％オフです！\nhttps://example.com/1 50％オフ\n#セール 20％オフ"
+    line = script_check.discount_lines(text)
+    assert line == "動画アップ時、12月24日はセールになってて、30％オフです"
+    body = f"チャンネル: ある人\n値引き（説明欄）: {line}。\n商品: キーボード N75 ／ 17,800円 ／ 不明 ／ 薄い"
+    one = {"was": "", "number": "17,800円", "headline": "ある人/キーボード", "emphasis": "キーボード"}
+    problems = []
+    digest.parse_items(item(**one, speech="キーボードは17,800円なのだ。薄いのだ。", caption=""), [cand(body)], problems)
+    assert any("30％オフ" in p for p in problems)
+    problems = []
+    digest.parse_items(item(**one, speech="キーボードは30%オフで17,800円なのだ。薄いのだ。", caption=""), [cand(body)], problems)
+    assert not any("オフ" in p for p in problems)
+
+
+def test_sale_is_not_claimed_without_a_source():
+    assert script_check.false_sale("11,480円で買えるセール中なのだ。", "11,480円で手に入るチャンスです。")
+    assert not script_check.false_sale("セール中なのだ。", "年末セールを開始した。")
+    assert not script_check.false_sale("セールスフォースなのだ。", "本文")
+
+
+def test_things_and_ai_software_go_to_the_right_chapter():
+    def at(title, code, body="本文", url="https://example.com/1"):
+        return digest.chapter_of(cand(body, code, url, title))
+    assert at("窓に貼り付けるセキュリティーカメラをレビュー", "gadget") == "life"
+    assert at("セキュリティカメラに脆弱性", "gadget") == "security"
+    assert at("Stream Deckが最大17％オフセール中", "hobby") == "life"
+    assert at("新作ローグライクが発売", "hobby") == "hobby"
+    assert at("AIにビジネスを任せた結果", "gadget") == "ai"
+    assert at("AIを使える新型ノートPC", "gadget") == "life"
+    assert at("AIで選ぶ買ってよかった物", "gadget", url="https://www.youtube.com/watch?v=x") == "life"
+    assert at("AI搭載の新製品", "gadget", "9,980円で発売") == "life"
+
+
+def test_sale_of_a_thing_from_a_game_site_is_spoken():
+    title = "Stream Deckが最大17％オフセール中"
+    part = digest.parse_items(item(number="", was="", headline="Stream Deck/値下げ", emphasis="値下げ",
+                                   speech="Stream Deckが最大17%オフなのだ。1月3日までなのだ。", caption=""),
+                              [cand("1月3日まで最大17％オフ。", "hobby", "https://example.com/1", title)])
+    assert len(part) == 1
+
+
+def test_parts_without_prices_are_not_listed():
+    goods = [{"name": "イヤホン B20", "price": ""}, {"name": "ケーブル C3", "price": ""}]
+    assert digest.read_products(goods, BODY) == []
+
+
+def test_name_ending_with_a_period_is_one_sentence():
+    for text in ("雨のまちへ。の新曲が出たのだ。", "雨のまちへ。から新曲が出たのだ。", "雨のまちへ。、新曲を出したのだ。"):
+        assert script_check.whole_sentences(text + "1月から聴けるのだ。") == [text, "1月から聴けるのだ。"]
+    assert len(script_check.whole_sentences("発売は1月10日。『曲名』も入るのだ。1位はある会社。「作品」が人気なのだ。")) == 4
+    assert len(script_check.whole_sentences("新曲が出たのだ。のちに発売なのだ。中止になった。とても残念なのだ。")) == 4
+
+
+def test_second_article_of_a_told_story_is_not_shown_as_another():
+    told = cand("本文", "world", "https://example.com/1", "海保 不正受給 152人告発")
+    rows = [told, *(short.Candidate(**{**told.__dict__, "story_id": i, "title": t})
+                    for i, t in (("s_2", "海保 航海日当不正 152人告発"), ("s_3", "陸上選手が結婚")))]
+    text = "海上保安庁の航海日当の不正受給で152人が告発されたのだ。"
+    part = {**short._say({"headline": "海保/152人告発", "emphasis": "海保", "speech": text, "caption": text}),
+            "story_id": "s_1", "score": 50.0, "mine": False, "point": {}, "entry": {"story_id": "s_1", "caption": text}}
+    llm = SimpleNamespace(complete=lambda prompt, kind: json.dumps({"same": [["s_1", "s_2"]]})
+                          if "s_2 （題名だけ）" in prompt else "")
+    links = {}
+    assert digest.same_events(llm, [part], rows[1:], links) == [] and links == {"s_2": {"s_1"}}
+    script = digest.assemble([("世の中", part)], rows, date_str="2026-12-25", limit_seconds=600, same=links)
+    more = {m["story_id"]: m["same"] for s in script["shorts"] for m in s["more"]}
+    assert more == {"s_2": True, "s_3": False}
+    assert set(short.story_ids(script)) == {"s_1", "s_2", "s_3"}      # 明日また出さないよう、記録には残す
+
+
+@pytest.mark.parametrize("text", ["電池の持ちを30％引き上げた新型です", "重さを20％引き下げた", "30％オフライン"])
+def test_a_rise_is_not_a_discount(text):
+    assert script_check.discount_lines(text) == "" and not script_check.missed_discount("", text)
+
+
+@pytest.mark.parametrize("speech, source, missed", [
+    ("30%オフなのだ", "３０％オフ", ""), ("30パーセント引きなのだ", "30％オフ", ""), ("3割引きなのだ", "30％オフ", ""),
+    ("30時間使えるのだ", "30％オフ", "30％"),
+    ("安いのだ", "30%OFFで買える", "30％"), ("安いのだ", "最大30％OFFクーポン", "30％"), ("安いのだ", "12.5％オフ", "12.5％"), ("半額なのだ", "50%OFF", "")])
+def test_missed_discount(speech, source, missed):
+    assert script_check.missed_discount(speech, source) == missed
+
+
+@pytest.mark.parametrize("source", ["半額の5,000円", "全品10％引き", "クーポンあり", "2,000円安い", "Save $50", "30%OFFの5,000円"])
+def test_sale_with_a_source_is_allowed(source):
+    assert not script_check.false_sale("割引のセールなのだ", source)
+    assert script_check.false_sale("セール中なのだ", "オフィスチェアの新製品")
+
+
+@pytest.mark.parametrize("title", ["『ミッキーマウス』の新作アクションゲームが発表", "Switch 2版はマウス操作に対応",
+                                   "キーボードで戦うタイピングRPGが配信", "等身大フィギュアを店頭ディスプレイ"])
+def test_games_stay_in_the_game_chapter(title):
+    assert digest.chapter_of(cand("本文", "hobby", "https://example.com/1", title)) == "hobby"
+
+
+@pytest.mark.parametrize("title, body, kind", [
+    ("AI搭載のタブレット", "本文", "life"), ("AIボイスレコーダーが登場", "本文", "life"), ("AI掃除機の新型", "本文", "life"), ("AIチャット人形", "12月発売で9,980円。", "life"),
+    ("ChatGPTに新機能", "月額20ドルで使える。", "ai"), ("ChatGPTに新機能", "月額1万2000円。", "ai"),
+    ("ChatGPTに新機能", "月20ドル、または $20/month。", "ai"), ("ChatGPTのエンジニアリング入門", "本文", "ai"),
+    ("AI搭載アプリの新機能", "本文", "ai"), ("画像生成AIの新サービスが登場", "本文", "ai"), ("ChatGPTで学習ノートを作る", "本文", "ai")])
+def test_ai_things_and_software(title, body, kind):
+    assert digest.chapter_of(cand(body, "gadget", "https://example.com/1", title)) == kind
+
+
+def test_shop_sales_are_still_not_spoken():
+    c = cand("最大50％オフ。", "industry", "https://example.com/1", "ある店のお買い物まつり 最大50％オフセール")
+    with pytest.raises(ValueError, match="話題が無い"):     # 1件だけの一覧から除かれ、話すものが残らない
+        digest.parse_items(item(number="", was=""), [c])
+
+
+@pytest.mark.parametrize("title, index", [("冬の公演 セットリストまとめ", True), ("全曲をまとめたベスト盤を発売決定", False),
+                                          ("全国ツアー開催決定 セットリスト予想", False), ("新曲の歌詞", True)])
+def test_index_pages_of_music(title, index):
+    assert bool(digest._INDEX_PAGE.search(title)) is index
+
+
+@pytest.mark.parametrize("title", ["ゲーミングマウスが20％オフセール", "ある会社の新作ゲーミングマウスが発売", "店頭でゲーミングモニターが特価"])
+def test_gaming_gear_goes_to_the_gadget_chapter(title):
+    assert digest.chapter_of(cand("本文", "hobby", "https://example.com/1", title)) == "life"
+
+
+def test_untold_titles_never_join_or_drop_told_stories():
+    parts = [{"story_id": i, "headline": h, "caption": h, "note": "", "speech": h, "score": 50.0}
+             for i, h in (("s_1", "あの件"), ("s_2", "別の話"))]
+    rest = [short.Candidate(**{**cand().__dict__, "story_id": f"s_{n}", "title": f"題名{n}"}) for n in range(3, 8)]
+
+    def run(rows):
+        links = {}
+        llm = SimpleNamespace(complete=lambda prompt, kind: json.dumps({"same": rows}))
+        return digest.same_events(llm, parts, rest, links), links
+    assert run([["s_1", "s_3"], ["s_3", "s_2"]]) == ([], {"s_3": {"s_1", "s_2"}})      # 題名だけの話題は橋渡しをしない
+    groups, links = run([["s_1", "s_2", "s_3", "s_4", "s_5", "s_6"]])                   # 題名だけの話題は件数に数えない
+    assert groups == [["s_1", "s_2"]] and set(links) == {"s_3", "s_4", "s_5", "s_6"}
+
+
+def test_title_is_shown_when_its_partner_is_not_told():
+    a, b = cand(), short.Candidate(**{**cand().__dict__, "story_id": "s_2", "title": "同じ話の別の記事"})
+    c = short.Candidate(**{**cand().__dict__, "story_id": "s_3", "title": "話す話題"})
+    def part(sid, score):
+        return {**short._say({"headline": "話す/話題", "emphasis": "話題", "speech": "話すのだ。" * 5}), "story_id": sid,
+                "score": score, "mine": False, "point": {}, "entry": {"story_id": sid, "caption": ""}}
+    script = digest.assemble([("ガジェット", part("s_1", 10.0)), ("ガジェット", part("s_3", 90.0))], [a, b, c],
+                             date_str="2026-12-25", limit_seconds=5, same={"s_2": {"s_1"}})
+    assert {m["story_id"]: m["same"] for s in script["shorts"] for m in s["more"]} == {"s_1": False, "s_2": False}
